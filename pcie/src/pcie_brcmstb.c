@@ -399,6 +399,30 @@ static void brcm_pcie_set_outbound_win(struct pci_controller *pcie, u32 win, u64
 	KprintfT("[pcie] %s: PCIE_MEM_WIN0_LIMIT_HI(%ld) after = 0x%lx\n", __func__, win, mmio_read32(base + PCIE_MEM_WIN0_LIMIT_HI(win)));
 }
 
+/* BCM2712 (Raspberry Pi 5) PCIe1 specific register offsets */
+#define BCM2712_PCIE_RC_PL_PHY_CTL_15           0x184cU
+#define BCM2712_PCIE_MISC_RC_CFG_RETRY_TIMEOUT  0x405cU
+#define BCM2712_PCIE_MISC_PCIE_CTRL             0x4064U
+#define BCM2712_PCIE_MISC_PCIE_CTRL_PERSTB_MASK 0x0004U
+#define BCM2712_PCIE_MISC_CTRL_1                0x40a0U
+#define BCM2712_PCIE_MISC_UBUS_CTRL             0x40a4U
+#define BCM2712_PCIE_MISC_UBUS_TIMEOUT          0x40a8U
+#define BCM2712_PCIE_MISC_UBUS_BAR2_REMAP       0x40b4U
+#define BCM2712_PCIE_MISC_AXI_INTF_CTRL         0x416cU
+#define BCM2712_PCIE_MISC_AXI_READ_ERROR_DATA   0x4170U
+#define BCM2712_PCIE_MISC_HARD_DEBUG            0x4304U
+
+static void brcm_pcie_bcm2712_munge_pll(void *base)
+{
+	static const u8 regs[] = { 0x16, 0x17, 0x18, 0x19, 0x1b, 0x1c, 0x1e };
+	static const u16 data[] = { 0x50b9, 0xbda1, 0x0094, 0x97b4, 0x5030, 0x5030, 0x0007 };
+
+	(void)brcm_pcie_mdio_write(base, MDIO_PORT0, SET_ADDR_OFFSET, 0x1600);
+	for (u32 i = 0; i < (u32)(sizeof(regs) / sizeof(regs[0])); i++)
+		(void)brcm_pcie_mdio_write(base, MDIO_PORT0, regs[i], data[i]);
+	delay_us(200);
+}
+
 static s32 brcm_devtree_parse(struct pci_controller *ctrl)
 {
 	struct ExecBase *SysBase = ctrl->sysBase;
@@ -407,6 +431,85 @@ static s32 brcm_devtree_parse(struct pci_controller *ctrl)
 	{
 		Kprintf("[pcie] %s: devicetree.resource unavailable (not running on Emu68)\n", __func__);
 		return -ENODEV;
+	}
+
+	/* Check Raspberry Pi 5 BCM2712 PCIe1 node first */
+	APTR bcm2712_key = DT_OpenKey((CONST_STRPTR) "/emu68/bcm2712-pcie1");
+	if (bcm2712_key != NULL)
+	{
+		APTR reg_p  = DT_FindProperty(bcm2712_key, (CONST_STRPTR) "reg");
+		APTR virt_p = DT_FindProperty(bcm2712_key, (CONST_STRPTR) "bar-virt");
+		APTR phys_p = DT_FindProperty(bcm2712_key, (CONST_STRPTR) "bar-phys");
+		APTR bus_p  = DT_FindProperty(bcm2712_key, (CONST_STRPTR) "bar-bus");
+		const u32 *reg  = reg_p  ? DT_GetPropValue(reg_p)  : NULL;
+		const u32 *virt = virt_p ? DT_GetPropValue(virt_p) : NULL;
+		const u32 *phys = phys_p ? DT_GetPropValue(phys_p) : NULL;
+		const u32 *bus  = bus_p  ? DT_GetPropValue(bus_p)  : NULL;
+		DT_CloseKey(bcm2712_key);
+
+		if (reg && virt && phys && bus)
+		{
+			ctrl->bcm2712_mode = TRUE;
+			ctrl->dt_node_name = (CONST_STRPTR) "/emu68/bcm2712-pcie1";
+			ctrl->compatible = (CONST_STRPTR) "brcm,bcm2712-pcie";
+			ctrl->base = (APTR)(uintptr_t)reg[0];
+			ctrl->mmio_window_virtual = (u8 *)(uintptr_t)virt[0];
+			ctrl->mmio_window_size = virt[1];
+			ctrl->mmio_window_phys = DT_GetNumber(phys, 2);
+			ctrl->bcm2712_bar_bus = (pci_addr_t)DT_GetNumber(bus, 2);
+			ctrl->gen = 2; /* Gen2 (5.0 GT/s) default on FPC slot */
+			ctrl->ssc = FALSE;
+			ctrl->msi.gic_irq = -1;
+			{
+				CONST_STRPTR pcie1_path = DT_GetAlias(DeviceTreeBase, (CONST_STRPTR) "pcie1");
+				if (pcie1_path == NULL)
+					pcie1_path = (CONST_STRPTR) "/axi/pcie@1000110000";
+				APTR hw_key = DT_OpenKey(pcie1_path);
+				if (hw_key != NULL)
+				{
+					u32 max_gen = DT_GetPropertyValueULONG(DeviceTreeBase, hw_key, "max-link-speed", 0);
+					if (max_gen >= 1 && max_gen <= 3)
+						ctrl->gen = max_gen;
+					if (DT_FindProperty(hw_key, (CONST_STRPTR) "brcm,enable-ssc"))
+						ctrl->ssc = TRUE;
+					ctrl->msi.gic_irq = DT_GetInterrupt(DeviceTreeBase, hw_key, 1);
+
+					APTR int_map_prop = DT_FindProperty(hw_key, (CONST_STRPTR) "interrupt-map");
+					if (int_map_prop)
+					{
+						const u32 child_addr_cells = DT_GetPropertyValueULONG(DeviceTreeBase, hw_key, "#address-cells", 3);
+						const u32 child_int_cells = DT_GetPropertyValueULONG(DeviceTreeBase, hw_key, "#interrupt-cells", 1);
+						const u32 child_cells = child_addr_cells + child_int_cells + 1;
+						const u32 *entry = DT_GetPropValue(int_map_prop);
+						u32 cells_left = DT_GetPropLen(int_map_prop) / sizeof(u32);
+						APTR root = DT_OpenKey((CONST_STRPTR) "/");
+						while (cells_left >= child_cells)
+						{
+							const u32 pin = (u32)DT_GetNumber(entry + child_addr_cells, child_int_cells);
+							const u32 phandle = entry[child_cells - 1];
+							APTR parent = DT_FindByPHandle(DeviceTreeBase, root, phandle);
+							const u32 parent_addr_cells = DT_GetPropertyValueULONG(DeviceTreeBase, parent, "#address-cells", 0);
+							const u32 parent_int_cells = DT_GetPropertyValueULONG(DeviceTreeBase, parent, "#interrupt-cells", 0);
+							const u32 entry_cells = child_cells + parent_addr_cells + parent_int_cells;
+							if (parent == NULL || parent_int_cells < 2 || cells_left < entry_cells)
+								break;
+							const u32 *irq = entry + child_cells + parent_addr_cells;
+							if (pin >= 1 && pin <= 4 && irq[0] == 0 /* GIC_SPI */)
+								ctrl->INT_x_mapping[pin - 1] = (s32)(irq[1] + 32);
+							entry += entry_cells;
+							cells_left -= entry_cells;
+						}
+						DT_CloseKey(root);
+					}
+					DT_CloseKey(hw_key);
+				}
+			}
+			Kprintf("[pcie] %s: Pi 5 BCM2712 PCIe1 base=0x%08lx bar_virt=0x%08lx size=0x%lx gen=%ld msi_irq=%ld\n",
+					__func__, (ULONG)(uintptr_t)ctrl->base,
+					(ULONG)(uintptr_t)ctrl->mmio_window_virtual, (ULONG)ctrl->mmio_window_size,
+					(ULONG)ctrl->gen, (LONG)ctrl->msi.gic_irq);
+			return 0;
+		}
 	}
 
 	ctrl->dt_node_name = DT_GetAlias(DeviceTreeBase, (CONST_STRPTR) "pcie0");
@@ -670,6 +773,14 @@ static BOOL dt_pci_ranges_next(struct dt_pci_ranges *it, struct dt_pci_range *r)
 
 static s32 brcm_pcie_dma_window(struct pci_controller *ctlr, struct pci_region *win)
 {
+	if (ctlr->bcm2712_mode)
+	{
+		win->phys_start = 0;
+		win->bus_start = 0;
+		win->size = (pci_size_t)PCIE_DMA_WIN_END; /* 2 GiB 1:1 inbound DMA */
+		return 0;
+	}
+
 	struct dt_pci_ranges it;
 	s32 ret = dt_pci_ranges_open(ctlr, "dma-ranges", &it);
 	if (ret)
@@ -703,6 +814,19 @@ static s32 brcm_pcie_dma_window(struct pci_controller *ctlr, struct pci_region *
 static s32 pci_get_devtree_regions(struct pci_controller *hose, const struct pci_region *dma_win)
 {
 	struct ExecBase *SysBase = hose->sysBase;
+
+	if (hose->bcm2712_mode)
+	{
+		u32 max_regions = 1 + CONFIG_NR_DRAM_BANKS;
+		hose->regions = (struct pci_region *)AllocVec(max_regions * sizeof(struct pci_region), MEMF_CLEAR);
+		if (!hose->regions)
+			return -ENOMEM;
+		hose->region_count = 1;
+		pci_set_region(hose->regions, hose->bcm2712_bar_bus, hose->mmio_window_phys,
+					   (pci_size_t)hose->mmio_window_size, PCI_REGION_MEM);
+		goto add_dram_regions;
+	}
+
 	struct dt_pci_ranges it;
 	s32 ret = dt_pci_ranges_open(hose, "ranges", &it);
 	if (ret)
@@ -758,6 +882,8 @@ static s32 pci_get_devtree_regions(struct pci_controller *hose, const struct pci
 		KprintfT("[pcie] %s: - region %ld: type=%ld\n", __func__, pos, type);
 		pci_set_region(hose->regions + pos, (pci_addr_t)r.bus, (phys_addr_t)r.cpu, (pci_size_t)r.size, type);
 	}
+
+add_dram_regions:
 
 	/* Add a region for our local memory — but only the Emu68 (Pi-DRAM) RAM that the
 	 * PCIe inbound window (dma-ranges) actually decodes.  Registering Zorro/accelerator
@@ -823,17 +949,29 @@ s32 brcm_pcie_probe(struct pci_controller *ctlr, u32 bus_number_base)
 	 * e.g. BCM7278, the fundamental reset should not be asserted here.
 	 * This will need to be changed when support for other SoCs is added.
 	 */
-	mmio_set32(base + PCIE_RGR1_SW_INIT_1, PCIE_RGR1_SW_INIT_1_INIT_MASK | PCIE_RGR1_SW_INIT_1_PERST_MASK);
-	/* Small safety delay so the reset doesn't look like a glitch */
-	delay_us(100);
+	if (ctlr->bcm2712_mode)
+	{
+		mmio_clear32(base + BCM2712_PCIE_MISC_PCIE_CTRL, BCM2712_PCIE_MISC_PCIE_CTRL_PERSTB_MASK);
+		delay_us(200);
+		mmio_clear32(base + BCM2712_PCIE_MISC_HARD_DEBUG, PCIE_HARD_DEBUG_SERDES_IDDQ_MASK);
+		delay_us(200);
+		brcm_pcie_bcm2712_munge_pll(base);
+		mmio_update32(base + BCM2712_PCIE_RC_PL_PHY_CTL_15, 0xffU, 0x12U);
+	}
+	else
+	{
+		mmio_set32(base + PCIE_RGR1_SW_INIT_1, PCIE_RGR1_SW_INIT_1_INIT_MASK | PCIE_RGR1_SW_INIT_1_PERST_MASK);
+		/* Small safety delay so the reset doesn't look like a glitch */
+		delay_us(100);
 
-	/* Take the bridge logic (but not PERST#) out of reset */
-	mmio_clear32(base + PCIE_RGR1_SW_INIT_1, PCIE_RGR1_SW_INIT_1_INIT_MASK);
+		/* Take the bridge logic (but not PERST#) out of reset */
+		mmio_clear32(base + PCIE_RGR1_SW_INIT_1, PCIE_RGR1_SW_INIT_1_INIT_MASK);
 
-	mmio_clear32(base + PCIE_MISC_HARD_PCIE_HARD_DEBUG, PCIE_HARD_DEBUG_SERDES_IDDQ_MASK);
+		mmio_clear32(base + PCIE_MISC_HARD_PCIE_HARD_DEBUG, PCIE_HARD_DEBUG_SERDES_IDDQ_MASK);
 
-	/* Wait for SerDes to be stable */
-	delay_us(100);
+		/* Wait for SerDes to be stable */
+		delay_us(100);
+	}
 
 	/* Set SCB_MAX_BURST_SIZE, CFG_READ_UR_MODE, SCB_ACCESS_EN */
 	mmio_update32(base + PCIE_MISC_MISC_CTRL,
@@ -871,6 +1009,15 @@ s32 brcm_pcie_probe(struct pci_controller *ctlr, u32 bus_number_base)
 	mmio_write32(tmp, base + PCIE_MISC_RC_BAR2_CONFIG_LO);
 	mmio_write32(u64_hi32(rc_bar2_offset),
 				 base + PCIE_MISC_RC_BAR2_CONFIG_HI);
+
+	if (ctlr->bcm2712_mode)
+	{
+		mmio_set32(base + BCM2712_PCIE_MISC_UBUS_BAR2_REMAP, 1U);
+		mmio_set32(base + BCM2712_PCIE_MISC_UBUS_CTRL, (1U << 13) | (1U << 19));
+		mmio_write32(0xffffffffU, base + BCM2712_PCIE_MISC_AXI_READ_ERROR_DATA);
+		mmio_write32(0x0b2d0000U, base + BCM2712_PCIE_MISC_UBUS_TIMEOUT);
+		mmio_write32(0x0aba0000U, base + BCM2712_PCIE_MISC_RC_CFG_RETRY_TIMEOUT);
+	}
 
 #ifdef CONFIG_SYS_PCI_64BIT
 	if (rc_bar2_offset >= SZ_4G || rc_bar2_size + rc_bar2_offset < SZ_4G)
@@ -913,8 +1060,11 @@ s32 brcm_pcie_probe(struct pci_controller *ctlr, u32 bus_number_base)
 		brcm_pcie_set_gen(ctlr, ctlr->gen);
 
 	/* Unassert the fundamental reset */
-	mmio_clear32(ctlr->base + PCIE_RGR1_SW_INIT_1,
-				 PCIE_RGR1_SW_INIT_1_PERST_MASK);
+	if (ctlr->bcm2712_mode)
+		mmio_set32(ctlr->base + BCM2712_PCIE_MISC_PCIE_CTRL, BCM2712_PCIE_MISC_PCIE_CTRL_PERSTB_MASK);
+	else
+		mmio_clear32(ctlr->base + PCIE_RGR1_SW_INIT_1,
+					 PCIE_RGR1_SW_INIT_1_PERST_MASK);
 	/* 100ms after PERST# deassertion per PCIe CEM */
 	delay_ms(100);
 
@@ -927,7 +1077,9 @@ s32 brcm_pcie_probe(struct pci_controller *ctlr, u32 bus_number_base)
 	if (!brcm_pcie_link_up(ctlr))
 	{
 		Kprintf("[pcie] %s: link down\n", __func__);
-		return -EINVAL;
+		if (!ctlr->bcm2712_mode)
+			return -EINVAL;
+		/* On Pi 5 FPC slot, keep Root Complex enumerated even with no card attached */
 	}
 
 	if (!brcm_pcie_rc_mode(ctlr))
@@ -997,30 +1149,26 @@ s32 brcm_pcie_probe(struct pci_controller *ctlr, u32 bus_number_base)
 				   PCI_EXP_RTCTL_CRSSVE);
 	}
 
-	/*
-	 * We used to enable the CLKREQ# input here, but a few PCIe cards don't
-	 * attach anything to the CLKREQ# line, so we shouldn't assume that
-	 * it's connected and working. The controller does allow detecting
-	 * whether the port on the other side of our link is/was driving this
-	 * signal, so we could check before we assume. But because this signal
-	 * is for power management, which doesn't make sense in a bootloader,
-	 * let's instead just unadvertise ASPM support.
-	 */
 	mmio_clear32(base + PCIE_RC_CFG_PRIV1_LINK_CAPABILITY,
 				 LINK_CAPABILITY_ASPM_SUPPORT_MASK);
 
 	ctlr->hw_rev = mmio_read32(base + PCIE_MISC_REVISION);
 	Kprintf("[pcie] %s: controller hw_rev=0x%lx\n", __func__, ctlr->hw_rev);
-	if (ctlr->hw_rev < BRCM_PCIE_HW_REV_33)
+	if (!ctlr->bcm2712_mode && ctlr->hw_rev < BRCM_PCIE_HW_REV_33)
 	{
 		Kprintf("[pcie] %s: controller is pre-3.3 revision, unsupported\n", __func__);
 		return -ENODEV;
 	}
 
 	/* Open gic400 (used by the MSI demux ISR and per-device INTx) before any
-	 * interrupt registration; the controller owns this handle until remove. */
+	 * interrupt registration; on Pi 5 polled mode gic400 is optional. */
 	if (brcm_pcie_open_gic400(ctlr) < 0)
-		return -ENODEV;
+	{
+		if (!ctlr->bcm2712_mode)
+			return -ENODEV;
+		Kprintf("[pcie] %s: Pi 5 PCIe1 running without gic400 (polled mode)\n", __func__);
+		return 0;
+	}
 
 	// Configure MSI
 	ret = brcm_msi_demux_enable(ctlr);
@@ -1028,7 +1176,8 @@ s32 brcm_pcie_probe(struct pci_controller *ctlr, u32 bus_number_base)
 	{
 		Kprintf("[pcie] %s: failed to enable MSI\n", __func__);
 		brcm_pcie_close_gic400(ctlr);
-		return ret;
+		if (!ctlr->bcm2712_mode)
+			return ret;
 	}
 
 	return 0;
@@ -1037,20 +1186,31 @@ s32 brcm_pcie_probe(struct pci_controller *ctlr, u32 bus_number_base)
 s32 brcm_pcie_remove(struct pci_controller *pcie)
 {
 	struct ExecBase *SysBase = pcie->sysBase;
-	brcm_msi_demux_disable(pcie);
-	brcm_pcie_close_gic400(pcie);
+	if (pcie->gic400Base)
+	{
+		brcm_msi_demux_disable(pcie);
+		brcm_pcie_close_gic400(pcie);
+	}
 
 	void *base = pcie->base;
 
-	/* Assert fundamental reset */
-	mmio_set32(base + PCIE_RGR1_SW_INIT_1, PCIE_RGR1_SW_INIT_1_PERST_MASK);
+	if (pcie->bcm2712_mode)
+	{
+		mmio_clear32(base + BCM2712_PCIE_MISC_PCIE_CTRL, BCM2712_PCIE_MISC_PCIE_CTRL_PERSTB_MASK);
+		mmio_set32(base + BCM2712_PCIE_MISC_HARD_DEBUG, PCIE_HARD_DEBUG_SERDES_IDDQ_MASK);
+	}
+	else
+	{
+		/* Assert fundamental reset */
+		mmio_set32(base + PCIE_RGR1_SW_INIT_1, PCIE_RGR1_SW_INIT_1_PERST_MASK);
 
-	/* Turn off SerDes */
-	mmio_set32(base + PCIE_MISC_HARD_PCIE_HARD_DEBUG,
-			   PCIE_HARD_DEBUG_SERDES_IDDQ_MASK);
+		/* Turn off SerDes */
+		mmio_set32(base + PCIE_MISC_HARD_PCIE_HARD_DEBUG,
+				   PCIE_HARD_DEBUG_SERDES_IDDQ_MASK);
 
-	/* Shutdown bridge */
-	mmio_set32(base + PCIE_RGR1_SW_INIT_1, PCIE_RGR1_SW_INIT_1_INIT_MASK);
+		/* Shutdown bridge */
+		mmio_set32(base + PCIE_RGR1_SW_INIT_1, PCIE_RGR1_SW_INIT_1_INIT_MASK);
+	}
 
 	if (pcie->regions)
 	{
