@@ -210,9 +210,12 @@ static s32 pcie_hw_init(struct PCIELibBase *base)
     }
     Kprintf("[pcie] %s: devices auto-configured successfully\n", __func__);
 
-    (void)bcm2711_reload_vl805_firmware(SysBase);
-    delay_ms(1);
-    KprintfT("[pcie] %s: VL805 firmware reloaded\n", __func__);
+    if (!base->ctrl->bcm2712_mode)
+    {
+        (void)bcm2711_reload_vl805_firmware(SysBase);
+        delay_ms(1);
+        KprintfT("[pcie] %s: VL805 firmware reloaded\n", __func__);
+    }
 
     res = pcie_build_dev_list(base);
     if (res != 0)
