@@ -347,14 +347,14 @@ static void brcm_pcie_set_gen(struct pci_controller *pcie, u32 gen)
 	Kprintf("[pcie] %s: gen %ld\n", __func__, gen);
 	void *cap_base = pcie->base + BRCM_PCIE_CAP_REGS;
 
-	u32 lnkctl2 = mmio_read16(cap_base + PCI_EXP_LNKCTL2);
-	u32 lnkcap = mmio_read32(cap_base + PCI_EXP_LNKCAP);
+	u16 lnkctl2 = mmio_read16(cap_base + PCI_EXP_LNKCTL2);
+	u32 lnkcap = mmio_read32(pcie->base + PCIE_RC_CFG_PRIV1_LINK_CAPABILITY);
 
 	lnkcap = (lnkcap & ~(u32)PCI_EXP_LNKCAP_SLS) | gen;
-	mmio_write32(lnkcap, cap_base + PCI_EXP_LNKCAP);
+	mmio_write32(lnkcap, pcie->base + PCIE_RC_CFG_PRIV1_LINK_CAPABILITY);
 
-	lnkctl2 = (lnkctl2 & ~0x0fU) | gen;
-	mmio_write16((u16)lnkctl2, cap_base + PCI_EXP_LNKCTL2);
+	lnkctl2 = (u16)((lnkctl2 & ~0x0fU) | gen);
+	mmio_write16(lnkctl2, cap_base + PCI_EXP_LNKCTL2);
 }
 
 static void brcm_pcie_set_outbound_win(struct pci_controller *pcie, u32 win, u64 phys_addr, u64 pcie_addr, u64 size)
