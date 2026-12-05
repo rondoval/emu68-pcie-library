@@ -11,6 +11,7 @@
 #include <pci_bar.h>
 #include <pci_probe.h>
 #include <pci_io.h>
+#include <pci_aer.h>
 #include <minlist.h>
 #include <timing.h>
 #include <debug.h>
@@ -154,6 +155,16 @@ static void pcie_free_dev_list(struct PCIELibBase *base)
 }
 
 /*
+ * Log and clear the AER errors every device still holds from before this
+ * start (pci_aer.h), so that from now on they show this run's errors only.
+ */
+static void pcie_report_stale_errors(struct PCIELibBase *base)
+{
+    for (struct pci_dev *pdev = base->devListHead; pdev != NULL; pdev = pdev->next)
+        pci_aer_report_stale(pcie_dev_from_openpci(pdev));
+}
+
+/*
  * Perform controller probe and bus enumeration.
  * Called from LibOpen under the semaphore when lib_OpenCnt transitions 0→1.
  * Returns 0 on success.
@@ -217,6 +228,7 @@ static s32 pcie_hw_init(struct PCIELibBase *base)
     res = pcie_build_dev_list(base);
     if (res != 0)
         goto err_dev_list;
+    pcie_report_stale_errors(base);
 
     base->ctrlReady = TRUE;
     KprintfT("[pcie] %s: controller ready\n", __func__);

@@ -492,12 +492,15 @@
 #define PCI_EXP_LNKCTL2_TLS_8_0GT 0x0003	/* Target Link Speed 8.0GT/s */
 
 /* Advanced Error Reporting */
+#define PCI_ERR_UNCOR_STATUS 4		  /* Uncorrectable Error Status */
+#define PCI_ERR_COR_STATUS 16		  /* Correctable Error Status */
 #define PCI_ERR_CAP 24				  /* Advanced Error Capabilities */
 #define PCI_ERR_CAP_FEP(x) ((x) & 31) /* First Error Pointer */
 #define PCI_ERR_CAP_ECRC_GENC BIT(5)  /* ECRC Generation Capable */
 #define PCI_ERR_CAP_ECRC_GENE BIT(6)  /* ECRC Generation Enable */
 #define PCI_ERR_CAP_ECRC_CHKC BIT(7)  /* ECRC Check Capable */
 #define PCI_ERR_CAP_ECRC_CHKE BIT(8)  /* ECRC Check Enable */
+#define PCI_ERR_HEADER_LOG 28		  /* Header Log: the first failed TLP's header, 4 dwords */
 
 /* Single Root I/O Virtualization Registers */
 #define PCI_SRIOV_CAP 0x04		  /* SR-IOV Capabilities */

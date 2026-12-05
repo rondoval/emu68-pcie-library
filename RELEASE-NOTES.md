@@ -1,3 +1,25 @@
+# Release notes - bcmpcie.library 2.8
+
+Changes since v2.7.
+
+---
+
+## Improvements
+
+- **PCIe errors left from an earlier start are cleared when the library starts.** A device
+  keeps its error record through a reboot, and while it holds an error, a new one of the same
+  kind goes unrecorded. Builds with debug output, such as the stack's `-serial` archives, print
+  the old errors once on the serial port, with the packet that failed.
+
+---
+
+## For developers
+
+- `libraries/pci_constants.h` adds `PCI_ERR_UNCOR_STATUS`, `PCI_ERR_COR_STATUS` and
+  `PCI_ERR_HEADER_LOG`, the offsets of the AER status and header log registers.
+
+---
+
 # Release notes - bcmpcie.library 2.7
 
 Changes since v2.6.
