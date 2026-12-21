@@ -17,7 +17,6 @@
 #include <debug.h>
 #include <errors.h>
 #include <format.h>
-#include <pcie_brcmstb.h>
 #include <pci.h>
 #include <pci_auto.h>
 #include <pci_probe.h>
@@ -207,13 +206,13 @@ s32 pci_bind_bus_devices(struct pci_bus *bus)
 		/* Check only the first access, we don't expect problems */
 		u32 config_value;
 		u16 vendor;
-		ret = brcm_pcie_read_config(bus->controller, bdf, PCI_VENDOR_ID, &config_value, PCI_SIZE_16);
+		ret = pci_bus_read_config(bus, bdf, PCI_VENDOR_ID, &config_value, PCI_SIZE_16);
 		vendor = (u16)config_value;
 		if (ret || vendor == 0xffff || vendor == 0x0000)
 			continue;
 
 		u8 header_type;
-		brcm_pcie_read_config(bus->controller, bdf, PCI_HEADER_TYPE, &config_value, PCI_SIZE_8);
+		pci_bus_read_config(bus, bdf, PCI_HEADER_TYPE, &config_value, PCI_SIZE_8);
 		header_type = (u8)config_value;
 
 		if (!PCI_FUNC(bdf))
@@ -222,9 +221,9 @@ s32 pci_bind_bus_devices(struct pci_bus *bus)
 		KprintfT("[pcie] %s: bus %ld/%s: found device %lx, function %ld\n", __func__, bus->bus_number, bus->name, PCI_DEV(bdf), PCI_FUNC(bdf));
 		u16 device;
 		u32 class;
-		brcm_pcie_read_config(bus->controller, bdf, PCI_DEVICE_ID, &config_value, PCI_SIZE_16);
+		pci_bus_read_config(bus, bdf, PCI_DEVICE_ID, &config_value, PCI_SIZE_16);
 		device = (u16)config_value;
-		brcm_pcie_read_config(bus->controller, bdf, PCI_CLASS_REVISION, &class, PCI_SIZE_32);
+		pci_bus_read_config(bus, bdf, PCI_CLASS_REVISION, &class, PCI_SIZE_32);
 		class >>= 8;
 
 		struct pci_device *dev;

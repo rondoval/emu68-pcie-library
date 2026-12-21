@@ -2,11 +2,11 @@
 /*
  * Generic, controller-agnostic interrupt-vector management.  See pci_irq.h.
  *
- * Holds the demux-slot pool (a bitmap of opaque tokens), the choice of
+ * Holds the message-slot pool (a bitmap of the bridge's slots), the choice of
  * interrupt type, and the type-agnostic dispatch over dev->active.mode.
  * Per-type reservation and capability programming live in pcie_msi.c /
- * pcie_msix.c / pci_int.c; the message encoding and the per-slot server table
- * live in the controller back-end (pcie_brcmstb_msi.c).
+ * pcie_msix.c / pci_int.c; the interrupt lines themselves belong to the
+ * controller's host bridge module (pci_host.h).
  */
 
 #define __NOLIBBASE__
@@ -17,18 +17,18 @@
 #include <pci.h>
 #include <pci_irq.h>
 #include <pci_util.h>
-#include <pcie_brcmstb.h>
+#include <pci_host.h>
 
-/* ---- demux-slot pool (pcie->msi.used bitmap; slots are opaque here) ---- */
+/* ---- message-slot pool (pcie->msi_used bitmap over pcie->msi_slots slots) ---- */
 
 u32 pci_irq_slots_alloc_any(struct pci_controller *pcie, u32 n, s32 *out)
 {
 	u32 k = 0;
-	for (s32 i = 0; i < MSI_MAX_VECTORS && k < n; i++)
+	for (s32 i = 0; i < (s32)pcie->msi_slots && k < n; i++)
 	{
-		if (!(pcie->msi.used & (1u << i)))
+		if (!(pcie->msi_used & (1u << i)))
 		{
-			pcie->msi.used |= (1u << i);
+			pcie->msi_used |= (1u << i);
 			out[k++] = i;
 		}
 	}
@@ -37,12 +37,12 @@ u32 pci_irq_slots_alloc_any(struct pci_controller *pcie, u32 n, s32 *out)
 
 s32 pci_irq_slots_alloc_aligned(struct pci_controller *pcie, u32 n)
 {
-	for (u32 base = 0; base + n <= MSI_MAX_VECTORS; base += n)
+	for (u32 base = 0; base + n <= pcie->msi_slots; base += n)
 	{
 		u32 mask = (n >= 32) ? 0xffffffffu : (((1u << n) - 1u) << base);
-		if ((pcie->msi.used & mask) == 0)
+		if ((pcie->msi_used & mask) == 0)
 		{
-			pcie->msi.used |= mask;
+			pcie->msi_used |= mask;
 			return (s32)base;
 		}
 	}
@@ -52,7 +52,7 @@ s32 pci_irq_slots_alloc_aligned(struct pci_controller *pcie, u32 n)
 void pci_irq_slots_free(struct pci_controller *pcie, const s32 *slots, u32 n)
 {
 	for (u32 i = 0; i < n; i++)
-		pcie->msi.used &= ~(1u << (u32)slots[i]);
+		pcie->msi_used &= ~(1u << (u32)slots[i]);
 }
 
 /* ---- allocation ---- */
@@ -88,12 +88,12 @@ s32 pci_irq_vectors_alloc(struct pci_device *dev, u32 min, u32 max, u32 flags)
 
 /* ---- servers ---- */
 
-/* The server attached to @vec, or NULL. */
-static struct Interrupt *pci_irq_vec_server(const struct pci_device *dev, u32 vec)
+/* The host bridge's interrupt source behind @vec. */
+static ULONG pci_irq_vec_source(const struct pci_device *dev, u32 vec)
 {
 	if (dev->active.mode == PCI_IRQ_INTX)
-		return dev->active.intx_server;
-	return brcm_msi_slot_server(pci_get_controller(dev->bus), dev->active.slots[vec]);
+		return dev->intx.source;
+	return PCIHB_INT_MSG(dev->active.slots[vec]);
 }
 
 /*
@@ -124,21 +124,19 @@ s32 pci_irq_add_server(struct pci_device *dev, u32 vec, struct Interrupt *isr)
 
 	if (vec >= dev->active.nvec)
 		return -EINVAL;
-	if (pci_irq_vec_server(dev, vec))
+	if (dev->active.servers[vec])
 		return -EBUSY;
 
-	if (dev->active.mode == PCI_IRQ_INTX)
-	{
-		s32 r = brcm_intx_add_server(pcie, dev, isr);
-		if (r < 0)
-			return r;
-		dev->active.intx_server = isr;
-		pci_intx(dev, TRUE); /* let the device assert the line */
-		return 0;
-	}
+	/* The bridge first: its source is enabled before the device may raise it */
+	LONG r = pci_host_add_int_server(pcie, pci_irq_vec_source(dev, vec), isr);
+	if (r != PCIHB_OK)
+		return r == PCIHB_ERR_BUSY ? -EBUSY : -EIO;
+	dev->active.servers[vec] = isr;
 
-	brcm_msi_slot_bind(pcie, dev->active.slots[vec], isr);
-	pci_irq_vec_open(dev, vec); /* the device gate last: its slot is ready */
+	if (dev->active.mode == PCI_IRQ_INTX)
+		pci_intx(dev, TRUE); /* let the device assert the line */
+	else
+		pci_irq_vec_open(dev, vec);
 	return 0;
 }
 
@@ -146,20 +144,17 @@ void pci_irq_rem_server(struct pci_device *dev, u32 vec, struct Interrupt *isr)
 {
 	struct pci_controller *pcie = pci_get_controller(dev->bus);
 
-	if (vec >= dev->active.nvec || pci_irq_vec_server(dev, vec) != isr)
+	if (vec >= dev->active.nvec || dev->active.servers[vec] != isr)
 		return;
 
+	/* Quiet the device before its server goes */
 	if (dev->active.mode == PCI_IRQ_INTX)
-	{
-		pci_intx(dev, FALSE); /* quiet the device before its server goes */
-		brcm_intx_rem_server(pcie, dev, isr);
-		dev->active.intx_server = NULL;
-	}
+		pci_intx(dev, FALSE);
 	else
-	{
-		pci_irq_vec_close(dev, vec); /* the device gate first */
-		brcm_msi_slot_unbind(pcie, dev->active.slots[vec]);
-	}
+		pci_irq_vec_close(dev, vec);
+
+	pci_host_rem_int_server(pcie, pci_irq_vec_source(dev, vec), isr);
+	dev->active.servers[vec] = NULL;
 }
 
 /* ---- teardown ---- */
@@ -169,7 +164,7 @@ void pci_irq_vectors_free(struct pci_device *dev)
 	/* Detach what is still attached, so there is one teardown path */
 	for (u32 v = 0; v < dev->active.nvec; v++)
 	{
-		struct Interrupt *server = pci_irq_vec_server(dev, v);
+		struct Interrupt *server = dev->active.servers[v];
 		if (server)
 			pci_irq_rem_server(dev, v, server);
 	}
@@ -189,9 +184,9 @@ void pci_irq_vectors_free(struct pci_device *dev)
 /* ---- runtime mask ---- */
 
 /*
- * MaskIntVector/UnmaskIntVector.  MSI and MSI-X: the root-complex demux slot,
- * a local register write rather than a PCIe transaction, ISR-safe; a message
- * that arrives while masked latches and fires on unmask.  Also covers MSI
+ * MaskIntVector/UnmaskIntVector.  MSI and MSI-X: the host bridge's message
+ * slot, local to the bridge rather than a PCIe transaction, ISR-safe; a
+ * message that arrives while masked latches and fires on unmask.  Also covers MSI
  * functions without per-vector mask bits.
  * INTx: the command-register INTX_DISABLE bit, unconditionally.  It gates this
  * device only, so on a line shared with another function it quiets our own
@@ -206,7 +201,7 @@ BOOL pci_irq_vec_mask(struct pci_device *dev, u32 vec)
 	if (dev->active.mode == PCI_IRQ_INTX)
 		pci_intx(dev, FALSE);
 	else
-		brcm_msi_slot_mask(pci_get_controller(dev->bus), dev->active.slots[vec]);
+		pci_host_set_int_mask(pci_get_controller(dev->bus), PCIHB_INT_MSG(dev->active.slots[vec]), TRUE);
 	return TRUE;
 }
 
@@ -218,6 +213,6 @@ BOOL pci_irq_vec_unmask(struct pci_device *dev, u32 vec)
 	if (dev->active.mode == PCI_IRQ_INTX)
 		pci_intx(dev, TRUE);
 	else
-		brcm_msi_slot_unmask(pci_get_controller(dev->bus), dev->active.slots[vec]);
+		pci_host_set_int_mask(pci_get_controller(dev->bus), PCIHB_INT_MSG(dev->active.slots[vec]), FALSE);
 	return TRUE;
 }

@@ -1,0 +1,90 @@
+/* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0+ */
+/*
+ * The interface between pcie.library and a PCI host bridge module.
+ *
+ * A host bridge (a "root complex" in PCI Express terms) is the piece of a
+ * system-on-chip that connects the CPU to a PCI bus.  pcie.library knows PCI:
+ * enumeration, address assignment, capabilities, a device's interrupt
+ * registers.  It knows no particular bridge.  Each bridge is driven by a
+ * module, an AmigaOS library named after the device tree's "compatible"
+ * string of the bridge ("brcm,bcm2711-pcie" is bcm2711-pcie.hostbridge), which
+ * pcie.library opens when it finds such a node.  The module's calls are in
+ * pcihostbridge.sfd (proto/pcihostbridge.h); pcie.library is their only
+ * caller.
+ *
+ * HBAttach() brings the bridge up and returns the structure below, which
+ * tells pcie.library everything it needs to know about it.  The module owns
+ * the structure until HBDetach(); pcie.library only reads it.
+ */
+
+#ifndef LIBRARIES_PCIHOSTBRIDGE_H
+#define LIBRARIES_PCIHOSTBRIDGE_H
+
+#include <exec/types.h>
+
+/*
+ * struct PCIWindow - one address window through the bridge.
+ *
+ * An outbound window is a range of PCI bus addresses the CPU can reach:
+ * device BARs are placed inside it.  An inbound window is a range of CPU
+ * memory a device can reach (for DMA), and the bus address it has for the
+ * device.  Addresses and sizes are 64-bit, high word first.
+ */
+struct PCIWindow
+{
+    ULONG pw_Flags;      /* PCIWF_* */
+    ULONG pw_BusAddr[2]; /* first PCI bus address */
+    ULONG pw_CPUAddr[2]; /* the CPU (ARM physical) address it corresponds to */
+    APTR  pw_Virtual;    /* outbound: where the 68k sees the window; inbound: unused */
+    ULONG pw_Size[2];    /* length in bytes */
+};
+
+/* pw_Flags: the address space of an outbound window; memory unless PCIWF_IO */
+#define PCIWF_IO       (1UL << 0) /* I/O space */
+#define PCIWF_PREFETCH (1UL << 1) /* prefetchable memory */
+
+/*
+ * struct PCIHostBridge - what HBAttach() returns.
+ *
+ * A device raises a message-signalled interrupt (MSI or MSI-X) by writing a
+ * 16-bit value to an address.  The bridge offers hb_MsgSlots such messages:
+ * for slot n the address is hb_MsgAddress and the value hb_MsgData + n.
+ */
+struct PCIHostBridge
+{
+    UWORD             hb_StructSize;    /* sizeof(struct PCIHostBridge) as the module was built */
+    UWORD             hb_MsgSlots;      /* message interrupt slots; 0: pin interrupts only */
+    ULONG             hb_MsgAddress[2]; /* PCI bus address a device writes its message to */
+    UWORD             hb_MsgData;       /* message value of slot 0 */
+    UBYTE             hb_FirstBus;      /* bus numbers the bridge decodes, */
+    UBYTE             hb_LastBus;       /* relative to its own root bus 0 */
+    UWORD             hb_OutboundCount;
+    UWORD             hb_InboundCount;
+    struct PCIWindow *hb_Outbound;
+    struct PCIWindow *hb_Inbound;
+    CONST_STRPTR      hb_Name;          /* for log lines */
+};
+
+/*
+ * Interrupt sources of a bridge, as HBAddIntServer(), HBRemIntServer() and
+ * HBSetIntMask() name them.
+ *
+ * PCIHB_INT_MSG(slot)        a message slot, 0..hb_MsgSlots-1
+ * PCIHB_INT_PIN(devfn, pin)  an interrupt pin (1 = INTA .. 4 = INTD) as it
+ *                            arrives from the root-bus device @devfn
+ *                            (device << 3 | function), after pcie.library
+ *                            has followed it through any bridges below
+ */
+#define PCIHB_INT_MSG(slot)       ((ULONG)(slot))
+#define PCIHB_INT_PIN(devfn, pin) (0x10000UL | ((ULONG)(devfn) << 8) | (ULONG)(pin))
+#define PCIHB_INT_IS_PIN(source)  (((source) & 0x10000UL) != 0)
+#define PCIHB_INT_PIN_DEVFN(source) (((source) >> 8) & 0xffUL)
+#define PCIHB_INT_PIN_NUMBER(source) ((source) & 0xffUL)
+
+/* HBAddIntServer() results */
+#define PCIHB_OK        0  /* attached, source enabled */
+#define PCIHB_ERR_BUSY  (-1) /* the source's interrupt line already has a server */
+#define PCIHB_ERR_NOINT (-2) /* the bridge has no such source, or no interrupt controller */
+#define PCIHB_ERR_FAIL  (-3) /* the interrupt controller refused */
+
+#endif /* LIBRARIES_PCIHOSTBRIDGE_H */

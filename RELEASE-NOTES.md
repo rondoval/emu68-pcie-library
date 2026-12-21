@@ -1,3 +1,79 @@
+# Release notes - pcie.library 3.0
+
+Changes since v2.8, when the library was called `bcmpcie.library`.
+
+---
+
+## Breaking changes
+
+- **The library is now `pcie.library`, and each kind of Pi has a module of its own beside it:**
+  `bcm2711-pcie.hostbridge` for the Pi 4, Pi 400 and CM4, `bcm2712-pcie.hostbridge` for the
+  Pi 5. All go to `LIBS:`; the library loads the module that fits the machine.
+- **`bcmpcie.library` stays, as a forwarder to `pcie.library`,** so drivers built for 2.x keep
+  working. A 2.x `bcmpcie.library` must not stay installed next to `pcie.library`: the two would
+  both set up the PCIe port. The emu68-driver-stack Installer replaces it.
+- **A custom Kickstart needs `pcie.library` and the Pi's module** (`bcm2711-pcie.hostbridge` on a
+  CM4 or Pi 4) in place of `bcmpcie.library`. The forwarder is not needed in the ROM when the
+  drivers in it are 3.0 ones.
+
+---
+
+## New features
+
+- **Raspberry Pi 5: the external PCIe connector.** It needs an Emu68 for the Pi 5 that hands the
+  port over to AmigaOS. The port the Pi's own I/O chip (RP1) uses is left alone. With nothing
+  connected the library still opens and `lspci` shows the port alone.
+
+---
+
+## Fixes
+
+Against the `bcmpcie.library` 2.6 that came with the Pi 5 beta of Emu68:
+
+- **An NVMe drive on the Pi 5 is found after every power-on.** The drive's transfers went to the
+  wrong place in memory unless the Pi's bootloader had left a particular setting behind, and
+  `nvme.device` then found no drive.
+- **An NVMe drive on the Pi 5 is found without NVMe in the bootloader's boot order.** Some drives
+  (a WD SN520 here) stop answering when they wait too long after power-on, which is the case by
+  the time AmigaOS starts. When the port finds nothing, the library now switches the connector's
+  power off and on and tries once more.
+- **The Pi 5's PCIe port is reset and set up from scratch** when the library starts, as Linux
+  does it, where it used to run on what the bootloader left.
+
+On all machines:
+
+- **Closing the library for the last time frees all its memory.** A little was lost each time,
+  for example each time `lspci` ran with no driver loaded.
+- **Without `gic400.library` the bus still comes up on a Pi 4 or CM4,** with no interrupts for
+  its devices; the library used to refuse to open. `nvme.device` 1.11 works that way, slowly.
+
+---
+
+## For developers
+
+- **Names.** Open `pcie.library` version 3 and include `proto/pcie.h`; the library base macro is
+  `PCIE_BASE_NAME`. `proto/bcmpcie.h` is gone. `<libraries/bcmpcie.h>` and
+  `<libraries/bcmpcie_errors.h>` remain and include `<libraries/pcie.h>` and
+  `<libraries/pcie_errors.h>`. LVOs and behaviour of every call are as in 2.8.
+- **`pci_bus()` returns `EmuPCIeBus`** (`<libraries/pcie.h>`) while a bus is up. It has the value
+  of `BCM2711PCIeBus`, which stays defined, so an existing test passes on a Pi 5 too. After a
+  successful `OpenLibrary("pcie.library", 3)` there is no need to test it.
+- **`find_package(Emu68PCIe 3.0)`**: a request for 2.x no longer matches.
+- **Host-bridge modules.** Support for a PCIe host bridge is a library named after the bridge's
+  device-tree `compatible` string, with the seven calls of `sfd/pcihostbridge.sfd`
+  (`<libraries/pcihostbridge.h>`). See the developer guide, §16.
+- `openpci.library` is 45.14: it forwards to `pcie.library`. Its calls are unchanged.
+
+---
+
+## Build & tooling
+
+- The library no longer uses `gic400.library` or `mailbox.resource`; the modules do.
+- `PCIE_MEM_WIN0_LO/HI(win)` step by 8 bytes per window, as the registers do. Only window 0 was
+  ever used, so nothing changed on hardware.
+
+---
+
 # Release notes - bcmpcie.library 2.8
 
 Changes since v2.7.

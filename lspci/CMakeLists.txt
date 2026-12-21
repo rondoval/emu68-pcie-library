@@ -43,17 +43,17 @@ target_link_libraries(lspci
 
 # Hosted CLI program: not ROMABLE, so no ROM check.
 
-# pcie_library_sfd_headers generates proto/bcmpcie.h (and clib/, inline/, pragmas/) into
+# pcie_library_sfd_headers generates proto/pcie.h (and clib/, inline/, pragmas/) into
 # the build tree. Reference it directly so lspci can build before the install step
 # copies those headers into the install prefix.
 add_dependencies(lspci pcie_library_sfd_headers)
 
 target_include_directories(lspci
     PRIVATE
-        # SFD-generated pcie headers (proto/bcmpcie.h etc.)
-        ${CMAKE_BINARY_DIR}/bcmpcie.library/generated/include
-        # bcmpcie.library public headers (libraries/pcie.h, libraries/pci_constants.h, libraries/openpci.h, libraries/pcitags.h)
-        ${CMAKE_SOURCE_DIR}/bcmpcie.library/include
+        # SFD-generated pcie headers (proto/pcie.h etc.)
+        ${CMAKE_BINARY_DIR}/pcie.library/generated/include
+        # pcie.library public headers (libraries/pcie.h, libraries/pci_constants.h, libraries/openpci.h, libraries/pcitags.h)
+        ${CMAKE_SOURCE_DIR}/pcie.library/include
 )
 
 install(

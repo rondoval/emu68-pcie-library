@@ -2,11 +2,10 @@
 /*
  * PCI configuration space read/write functions and BAR register helpers.
  *
- * All functions reach the BCM2711 PCIe controller via brcm_pcie_read_config /
- * brcm_pcie_write_config.  Width conversions are handled internally: 8- and
- * 16-bit variants read a full 32-bit word and extract or splice the requested
- * sub-field.  On read errors the output is set to the all-ones bus-idle value
- * for the requested width (0xff / 0xffff / 0xffffffff).
+ * Every access goes through the configuration space the controller's host
+ * bridge maps for the function (pci_host_map_config).  A function that cannot
+ * be reached reads as all ones (0xff / 0xffff / 0xffffffff), as an empty slot
+ * does, and ignores writes.
  */
 
 #ifndef _PCI_IO_H
@@ -129,5 +128,22 @@ s32 pci_clrset_config32(struct pci_device *dev, u32 offset, u32 clr, u32 set);
  */
 s32 pci_bus_clrset_config32(struct pci_bus *bus, pci_dev_t bdf, u32 offset,
 							u32 clr, u32 set);
+
+/**
+ * pci_bus_read_config() / pci_bus_write_config() - Access a config register by BDF
+ *
+ * For bus scanning, before a function has a pci_device.
+ *
+ * @bus:    Any bus of the controller the function is behind
+ * @bdf:    Bus/device/function address (see PCI_BDF())
+ * @offset: Byte offset of the register, below 4096
+ * @valuep: Receives the value read; all ones when the function is unreachable
+ * @value:  Value to write
+ * @size:   Access width (PCI_SIZE_8 / _16 / _32)
+ * Return:  0 on success, including an unreachable function; -EINVAL for a
+ *          bad offset or size
+ */
+s32 pci_bus_read_config(const struct pci_bus *bus, pci_dev_t bdf, u32 offset, u32 *valuep, enum pci_size_t size);
+s32 pci_bus_write_config(const struct pci_bus *bus, pci_dev_t bdf, u32 offset, u32 value, enum pci_size_t size);
 
 #endif /* _PCI_IO_H */

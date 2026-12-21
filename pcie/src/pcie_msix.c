@@ -5,8 +5,8 @@
  * Mirrors pcie_msi.c, but the per-vector message lives in a BAR-mapped table
  * rather than config space.  Both MSI and MSI-X deliver the same memory write
  * to the controller doorbell; the message (address/data) is supplied by the
- * controller back-end via brcm_msi_compose_msg() and the demux ISR lives
- * in pcie_brcmstb_msi.c.  Only the device-side table programming differs and
+ * host bridge's description via pci_irq_msg() and the interrupt itself is
+ * the bridge module's.  Only the device-side table programming differs and
  * lives here — this file holds no controller specifics.
  *
  * The table is located and validated once at probe (pci_msix_init), so
@@ -25,7 +25,6 @@
 #include <pci_capability.h>
 #include <pci_io.h>
 #include <pci_util.h>
-#include <pcie_brcmstb.h>
 
 /* Byte pointer to MSI-X table entry @vec. */
 static inline volatile u8 *msix_entry(struct pci_device *dev, u32 vec)
@@ -77,7 +76,7 @@ static void pci_msix_program(struct pci_device *dev, u32 nvec)
 		u16 data;
 		volatile u8 *e = msix_entry(dev, i);
 
-		brcm_msi_compose_msg(ctrl, dev->active.slots[i], &address_lo, &address_hi, &data);
+		pci_irq_msg(ctrl, dev->active.slots[i], &address_lo, &address_hi, &data);
 
 		mmio_write32(address_lo, e + PCI_MSIX_ENTRY_LOWER_ADDR);
 		mmio_write32(address_hi, e + PCI_MSIX_ENTRY_UPPER_ADDR);

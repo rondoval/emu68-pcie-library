@@ -1,0 +1,163 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Broadcom STB PCIe host bridge: the code the BCM2711 (Pi 4, CM4) and BCM2712
+ * (Pi 5) modules share.
+ *
+ * The two bridges are one design in two generations.  What differs is
+ * collected in a struct brcm_pcie_cfg, one per module (the SoC file defines
+ * brcm_pcie_soc, and brcm_soc.h beside it its per-bridge state, so these
+ * sources are compiled once for each module): a few register offsets and values, and the steps that are
+ * done differently, as functions.  brcmstb.c runs the bring-up in the order
+ * of Linux's drivers/pci/controller/pcie-brcmstb.c and calls them at their
+ * place in it; brcmstb_irq.c is the interrupt side; brcmstb_lib.c makes the
+ * whole a host bridge module (libraries/pcihostbridge.h).
+ */
+
+#ifndef _BRCMSTB_H
+#define _BRCMSTB_H
+
+#include <exec/types.h>
+#include <exec/interrupts.h>
+#include <libraries/pcihostbridge.h>
+#include <types.h>
+#include <brcmstb_regs.h>
+#include <brcm_soc.h> /* struct brcm_soc: the SoC file's own state, from the module's directory */
+
+struct brcm_pcie;
+
+/* brcm_pcie_cfg.quirks */
+#define BRCM_QUIRK_NO_SSC BIT(0)		  /* the PHY cannot do spread-spectrum clocking */
+#define BRCM_QUIRK_EMPTY_SLOT_OK BIT(1)	  /* the port is a slot: no link is not a failure */
+#define BRCM_QUIRK_KEEP_BRIDGE BIT(2)	  /* never leave the bridge in reset: other hardware lives in its register file */
+#define BRCM_QUIRK_NO_SCB_SIZE BIT(3)	  /* MISC_CTRL has no memory-controller size to set */
+#define BRCM_QUIRK_L23_ON_DETACH BIT(4)	  /* tell the device before its power-off (PME_Turn_Off) */
+#define BRCM_QUIRK_PERST_IN_BRIDGE BIT(5)  /* the PERST# bit is a register of the bridge: no access while it is in reset */
+
+/**
+ * struct brcm_pcie_cfg - what one SoC's bridge does its own way
+ * @hard_debug:   Offset of the HARD_DEBUG register
+ * @max_burst:    MISC_CTRL_MAX_BURST_SIZE field value, BURST_SIZE_*
+ * @quirks:       BRCM_QUIRK_*
+ * @describe:     Read the bridge's device-tree node into @pcie: reg_base,
+ *                gen, ssc, msi_gic_irq, pin_gic_irq, the windows.  Negative
+ *                when the node is not one this module drives.
+ * @power_on:     Optional.  What must happen before the bridge can be reset.
+ * @bridge_reset: Hold the bridge logic in reset (TRUE) or release it.
+ * @perst:        Assert (TRUE) or release PERST#, the reset line to the device.
+ * @post_setup:   Optional.  After the windows are programmed, before the link
+ *                is started.  Negative aborts the bring-up.
+ * @link_up:      Optional.  The link has just come up.
+ * @slot_power_cycle: Optional.  The link did not come up: switch the slot's
+ *                power off and on, PERST# being asserted.  TRUE if it did,
+ *                and the link is then started once more.
+ * @no_link:      Optional.  The link did not come up; for diagnostics.
+ * @bus_ready:    Optional.  pcie.library has enumerated the bus.
+ */
+struct brcm_pcie_cfg
+{
+	u32 hard_debug;
+	u32 max_burst;
+	u32 quirks;
+	s32 (*describe)(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node);
+	s32 (*power_on)(struct brcm_pcie *pcie);
+	void (*bridge_reset)(struct brcm_pcie *pcie, BOOL assert);
+	void (*perst)(struct brcm_pcie *pcie, BOOL assert);
+	s32 (*post_setup)(struct brcm_pcie *pcie);
+	void (*link_up)(struct brcm_pcie *pcie);
+	BOOL (*slot_power_cycle)(struct brcm_pcie *pcie);
+	void (*no_link)(struct brcm_pcie *pcie);
+	void (*bus_ready)(struct brcm_pcie *pcie);
+};
+
+/* The one cfg of the module this file is linked into */
+extern const struct brcm_pcie_cfg brcm_pcie_soc;
+
+/**
+ * struct brcm_pcie - one attached bridge
+ *
+ * @hb is what pcie.library holds, and comes first so that the handle is this
+ * structure.  The part up to the windows is filled by cfg->describe().
+ */
+struct brcm_pcie
+{
+	struct PCIHostBridge hb;
+	struct ExecBase *sysBase;
+
+	/* From the device tree */
+	u8 *reg_base;	   /* the bridge's registers, as the 68k reaches them */
+	u32 gen;		   /* fastest link generation to negotiate, 0 = the bridge's default */
+	BOOL ssc;		   /* use spread-spectrum clocking */
+	s32 msi_gic_irq;   /* GIC interrupt of the MSI demux, -1 if none */
+	s32 pin_gic_irq[4]; /* GIC interrupt of INTA..INTD, -1 if not wired */
+	struct PCIWindow outbound[BRCM_NUM_PCIE_OUT_WINS]; /* hb.hb_Outbound */
+	struct PCIWindow inbound;						   /* hb.hb_Inbound: the one window this stack uses */
+	struct brcm_soc soc; /* the SoC file's own */
+
+	/* Running state */
+	u32 hw_rev;					/* PCIE_MISC_REVISION */
+	struct Library *gic400Base; /* gic400.library, NULL if it could not be opened */
+	struct Interrupt msi_isr;	/* the demux server registered on msi_gic_irq */
+	struct Interrupt *servers[BRCM_MSI_SLOTS]; /* server of each bound MSI slot */
+};
+
+/* A window's 64-bit fields (struct PCIWindow keeps two ULONGs, high first) */
+static inline u64 brcm_window_u64(const ULONG *pair)
+{
+	return ((u64)pair[0] << 32) | pair[1];
+}
+
+static inline void brcm_window_set_u64(ULONG *pair, u64 value)
+{
+	pair[0] = (ULONG)(value >> 32);
+	pair[1] = (ULONG)value;
+}
+
+/* ---- brcmstb.c: bring-up, shutdown, configuration access ---- */
+
+/**
+ * brcm_pcie_attach() - bring up the bridge a device-tree node describes
+ * Return: the bridge, or NULL (not this module's node, or it did not come up).
+ */
+struct brcm_pcie *brcm_pcie_attach(struct ExecBase *SysBase, APTR node);
+
+/** brcm_pcie_detach() - power the port down and free the bridge */
+void brcm_pcie_detach(struct brcm_pcie *pcie);
+
+/**
+ * brcm_pcie_map_config() - configuration space of a function
+ * @bus:   0 = the root port itself, 1.. = behind it
+ * @devfn: device << 3 | function
+ * Return: its 4 KiB, or NULL when unreachable; valid until the next call.
+ */
+APTR brcm_pcie_map_config(struct brcm_pcie *pcie, ULONG bus, ULONG devfn);
+
+/** brcm_pcie_link_up() - whether the link to the device is up */
+BOOL brcm_pcie_link_up(const struct brcm_pcie *pcie);
+
+/**
+ * brcm_pcie_mdio_read() / brcm_pcie_mdio_write() - a register of the PHY
+ * Return: 0, or -ETIMEDOUT when the PHY did not answer.
+ */
+s32 brcm_pcie_mdio_read(struct brcm_pcie *pcie, u32 port, u32 regad, u32 *val);
+s32 brcm_pcie_mdio_write(struct brcm_pcie *pcie, u32 port, u32 regad, u16 wrdata);
+
+/* ---- brcmstb_irq.c: gic400, the MSI demux, the INTx lines ---- */
+
+/**
+ * brcm_irq_open() - open gic400.library and start the MSI demux
+ *
+ * Sets hb.hb_MsgSlots when the demux runs.  Without gic400.library, or
+ * without an MSI interrupt in the device tree, the bridge still works: it
+ * then has no interrupt sources, and drivers must poll.
+ */
+void brcm_irq_open(struct brcm_pcie *pcie);
+
+/** brcm_irq_close() - stop the demux and close gic400.library */
+void brcm_irq_close(struct brcm_pcie *pcie);
+
+/* HBAddIntServer(), HBRemIntServer(), HBSetIntMask() */
+LONG brcm_irq_add_server(struct brcm_pcie *pcie, ULONG source, struct Interrupt *isr);
+void brcm_irq_rem_server(struct brcm_pcie *pcie, ULONG source, struct Interrupt *isr);
+void brcm_irq_set_mask(struct brcm_pcie *pcie, ULONG source, BOOL masked);
+
+#endif /* _BRCMSTB_H */

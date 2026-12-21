@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.14.0)
-project(emu68-pcie-library VERSION 2.8)
+project(emu68-pcie-library VERSION 3.0)
 
 # Dependencies
 find_package(Emu68Common 2.5 REQUIRED) # 2.5: be32(), __be32; 2.1: emu68_sfd_headers()
-find_package(GIC400 1.3 REQUIRED)
+find_package(GIC400 1.3 REQUIRED) # the host-bridge modules
 
 # Set default install prefix to ./install subdirectory
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
@@ -11,6 +11,7 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
 endif()
 
 # Subdirectories
-add_subdirectory(bcmpcie.library)
-add_subdirectory(openpci.library)
+add_subdirectory(pcie.library)
+add_subdirectory(hostbridge)
+add_subdirectory(compat)
 add_subdirectory(lspci)

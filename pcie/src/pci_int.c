@@ -11,7 +11,6 @@
 #include <debug.h>
 #include <errors.h>
 
-#include <pcie_brcmstb.h>
 #include <pci.h>
 #include <pci_irq.h>
 #include <pci_io.h>
@@ -52,7 +51,7 @@ s32 pci_intx_alloc(struct pci_device *dev, u32 min, u32 max)
 
 	if (min > 1)
 		return -ERANGE;
-	if (!dev->intx.gic_irq) /* no pin, or the pin is not routed to the GIC */
+	if (!dev->intx.source) /* the device has no interrupt pin */
 		return -ENODEV;
 	return 1;
 }
@@ -86,7 +85,6 @@ void pci_assign_irq(struct pci_device *dev)
 	struct pci_device *walker = dev;
 	u8 pin_byte;
 	u32 pin;
-	s32 irq = 0;
 
 	/*
 	 * If this device is not on the primary bus, we need to figure out
@@ -114,12 +112,12 @@ void pci_assign_irq(struct pci_device *dev)
 		walker = walker->bus->pci_bridge;
 	}
 
-	/* Map the pin to its GIC IRQ; 0 = the controller's interrupt-map has no
-	 * entry for it, and the device stays without INTx. */
-	irq = pci_get_controller(walker->bus)->INT_x_mapping[pin - 1];
-	KprintfT("[pcie] %s: pin %ld -> GIC IRQ %ld\n", __func__, pin, irq);
+	/* walker is now the root-bus device the pin arrives through: together
+	 * they name the host bridge's interrupt source.  Whether the bridge has
+	 * a line for it shows when a server is added. */
 	target->intx.pin_routed = (u8)pin;
-	target->intx.gic_irq = (u32)irq;
+	target->intx.source = PCIHB_INT_PIN((PCI_DEV(walker->devfn) << 3) | PCI_FUNC(walker->devfn), pin);
+	KprintfT("[pcie] %s: pin %ld -> source 0x%lx\n", __func__, pin, target->intx.source);
 
 	/* The swizzled pin goes into PCI_INTERRUPT_LINE: it is what openpci
 	 * reports as the device's irq (pcie_main.c) and PRM_InterruptLine. */

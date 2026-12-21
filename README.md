@@ -5,72 +5,82 @@
 > `.lha` and bundled documentation are published there. This repository is source-only
 > and versioned via git tags.
 
-PCIe bus support for AmigaOS running under [Emu68](https://github.com/michalsc/Emu68) on
-Raspberry Pi 4 and Compute Module 4 (CM4), both using the BCM2711 SoC.
+PCIe bus support for AmigaOS running under [Emu68](https://github.com/michalsc/Emu68) on a
+Raspberry Pi: the Pi 4, Pi 400 and Compute Module 4 (BCM2711), and the external PCIe connector of
+the Pi 5 (BCM2712).
 
 ---
 
 ## Overview
 
+`pcie.library` finds the devices on the Pi's PCI Express bus, gives each its memory windows
+(BARs), and hands them to drivers with INTx, MSI or MSI-X interrupts through a typed,
+multi-vector API (`AllocIntVectors`). `emu68-xhci-driver` uses it to reach the VIA VL805 USB 3.0
+controller soldered onto every Raspberry Pi 4, and `emu68-nvme-driver` for NVMe drives.
 
-`bcmpcie.library` initialises the Broadcom STB PCIe controller, brings the link
-up, enumerates the bus hierarchy, allocates BARs and supports INTx, MSI and MSI-X
-interrupts through a typed, multi-vector allocation API (`AllocIntVectors`).  It is actively
-used by `emu68-xhci-driver` to reach the VIA VL805 USB 3.0 host controller soldered onto
-every Raspberry Pi 4, and by `emu68-nvme-driver`.
+The library itself knows no Pi. The hardware that connects the bus to the SoC, the PCIe *host
+bridge*, is driven by a separate module per SoC:
 
-`bcmpcie.library` is an AmigaOS dynamic library opened by name — multiple drivers can open
-it concurrently.  It is built ROM-able (it contains no writable `.data`/`.bss`), so it can
-be placed in `LIBS:` or embedded in a ROM image without modification.
+| Module | Machines |
+|---|---|
+| `bcm2711-pcie.hostbridge` | Pi 4, Pi 400, CM4 |
+| `bcm2712-pcie.hostbridge` | Pi 5, the external PCIe connector |
 
-An `openpci.library` compatibility shim is also provided for software that opens the library
-by that name.  It forwards the classic openpci API but does not expose the BCM2711-specific
-extensions.  In practice this is intended for tools and libraries such as
-`identify.library` and other software that already expects the openpci ABI.
-It has not yet been validated against a broad range of existing third-party PCI
-drivers, so treat it as a compatibility aid rather than a drop-in replacement
-for every historical openpci deployment.  See [developer-guide.md](developer-guide.md)
-for API details and shim limitations.
+A module switches the port on, trains the link, and tells the library which address windows and
+interrupts the bridge has. The library picks the module from the name the Pi's device tree gives
+the bridge (`brcm,bcm2711-pcie` is `bcm2711-pcie.hostbridge`), so nothing is configured. On the
+Pi 5 the module takes only the external port; the port the RP1 chip hangs on stays Emu68's.
 
-This package also ships its own `lspci` command for bring-up and diagnostics, so
-you can inspect the enumerated bus directly on an Emu68 system without relying
-on external openpci tooling.
+All of these are AmigaOS libraries opened by name, shared by every driver that opens them, and
+ROM-able (no writable `.data`/`.bss`): they work from `LIBS:` or built into a Kickstart.
 
-**Compatibility warning**
-This library was till this day statically linked into xhci.device versions 3.x, thus making xhci.device initialize the bus without any arbitration.
-As a result, this dynamic version of the library cannot be used while xhci.device versions 3.x and older is loaded.
-If an older statically linked `xhci.device` is resident at the same time, both
-copies can try to own the controller, enumerate the same devices, and program
-interrupt or BAR state independently.  The result is undefined behaviour:
-duplicate initialisation, conflicting interrupt setup, and devices being driven
-through stale or mismatched bus state.  Upgrade to an `xhci.device` that opens
-`bcmpcie.library` dynamically before installing this package.
+Two more libraries exist for programs written against other names. Both only pass calls on to
+`pcie.library`:
+
+- `bcmpcie.library` is what `pcie.library` was called before 3.0. A driver built for 2.x keeps
+  working through it.
+- `openpci.library` offers the API of the Amiga PCI bridgeboards' library, for tools such as
+  `identify.library`. It forwards the classic openpci calls but not this library's own
+  extensions. It has not been tried with many openpci programs, so treat it as an aid, not as a
+  replacement for every historical openpci setup. See [developer-guide.md](developer-guide.md)
+  for the API and the shim's limits.
+
+`lspci`, a tool that lists the bus, comes with the library.
+
+**Do not mix with a 2.x `bcmpcie.library`.** That one is the whole driver under the old name; with
+`pcie.library` beside it, two drivers would set up the same hardware. Installing 3.0 replaces it
+with the forwarder. The same goes for `xhci.device` 3.x and older, which had this code linked in.
 
 ---
 
 ## Installation
 
-Copy the following files to your Amiga (or Emu68 SD card):
+The [emu68-driver-stack](https://github.com/rondoval/emu68-driver-stack) Installer does this. By
+hand:
 
 | File | Destination |
 |---|---|
-| `bcmpcie.library` | `LIBS:` |
-| `openpci.library` | `LIBS:` (optional — see note below) |
-| `lspci` | `C:` (optional, diagnostic tool) |
+| `pcie.library` | `LIBS:` |
+| `bcm2711-pcie.hostbridge`, `bcm2712-pcie.hostbridge` | `LIBS:` (the one for your Pi is enough) |
+| `bcmpcie.library` | `LIBS:` (for drivers built before 3.0; replace a 2.x copy in any case) |
+| `openpci.library` | `LIBS:` (optional, see below) |
+| `lspci` | `C:` (optional) |
 
-> **Note:** `openpci.library` is a compatibility shim for existing software that opens
-> it by name, including utilities that probe for an openpci-compatible interface.
-> It is optional and should **not** be installed on systems that already have a real
-> PCI expansion board (Mediator, Prometheus, G-REX, …).
+> **Note:** do **not** install `openpci.library` on a system that has a real PCI expansion
+> board (Mediator, Prometheus, G-REX, …): that board's own library has the same name.
 
-`gic400.library` must also be present in `LIBS:` at runtime — it is required for MSI
-interrupt support.  Install it from the `emu68-gic400-library` package.
+The modules also need `gic400.library`. Emu68 usually carries its own copy, which is already
+loaded when AmigaOS starts; a copy in `LIBS:` (from the `emu68-gic400-library` package) is used
+only when Emu68 has none. With no `gic400.library` at all the bus still works, but no device
+gets an interrupt.
+
+For a Kickstart, put in `pcie.library` and your Pi's module; the forwarders are not needed there.
 
 ---
 
 ## lspci — bus diagnostic tool
 
-`lspci` is a standalone AmigaOS CLI tool that opens `bcmpcie.library`, walks the
+`lspci` is a standalone AmigaOS CLI tool that opens `pcie.library`, walks the
 enumerated device list, and prints a concise summary of every device it discovers.
 In its default mode it then follows with configuration-space, capability, bridge,
 and BAR details that are useful during hardware bring-up.
@@ -146,7 +156,9 @@ Sample quiet output:
 ```
 
 Use `lspci` to verify that:
-- The PCIe link is up (if no devices appear, the link did not train).
+- The PCIe link is up. If only the bridge itself (bus 0) appears, the link did not train. On a
+  Pi 4 or CM4 that stops the library from opening at all; on the Pi 5, where the port is a slot
+  that may be empty, the library opens and shows the bridge alone.
 - BAR assignments are non-zero in the detailed output (a zero base address means
   auto-config did not run).
 - The VL805 (or your target device) is visible at the expected BDF.
@@ -156,30 +168,36 @@ Use `lspci` to verify that:
 ## Repository layout
 
 ```
-bcmpcie.library/    Full bcmpcie.library implementation
-  include/          Public headers (bcmpcie.h, openpci.h, pcitags.h, pci_constants.h, pci_ids.h)
-  src/              Library source (lifecycle, API dispatch, region/interrupt/DMA helpers)
+pcie.library/       pcie.library: the library glue
+  include/          Public headers (pcie.h, pcie_errors.h, openpci.h, pcitags.h, pci_irq.h, ...)
+  src/              Lifecycle, finding the host bridges, the LVOs
 
-openpci.library/    Compatibility shim: forwards openpci API to bcmpcie.library
-
-pcie/               Shared internal PCIe engine (not a public API)
+pcie/               The generic PCI engine behind the LVOs (not a public API)
+  include/pci_host.h      Its calls into the host-bridge module
   src/
-    pcie_brcmstb.c          Broadcom STB PCIe controller driver (ported from Linux)
-    pcie_brcmstb_msi.c      Interrupt back-end: gic400, BCM2711 MSI demux (slots + dispatch ISR)
-    vl805_reset.c           BCM2711 mailbox helper for reloading VL805 firmware
-    pci_irq.c               Interrupt core: type choice, slot pool, servers, runtime mask
-    pcie_msi.c              MSI capability programming (multi-message)
-    pcie_msix.c             MSI-X capability + table programming
     pci_probe.c             Bus and device enumeration
     pci_auto.c              BAR / resource auto-configuration
     pci_bar.c               BAR management helpers
     pci_capability.c        PCI capability list traversal
-    pci_io.c                Config-space read/write primitives
-    pci_lookup.c            Vendor / device ID look-up table
+    pci_io.c                Config-space read/write
+    pci_irq.c               Interrupt core: type choice, slot pool, servers, runtime mask
+    pcie_msi.c              MSI capability programming (multi-message)
+    pcie_msix.c             MSI-X capability + table programming
     pci_int.c               INTx: pin routing, command-register enable
-    pci_util.c              Miscellaneous utilities
+    pci_aer.c               Stale error records at start
+    pci_lookup.c            Vendor / device ID look-up table
 
-sfd/                bcmpcie.sfd — SFD file defining all library functions and LVOs
+hostbridge/         The host-bridge modules
+  include/libraries/pcihostbridge.h   What a module gives the library
+  support/          Device-tree helpers linked into each module
+  brcmstb/          The Broadcom STB bridge both Pis have (after Linux's pcie-brcmstb.c):
+                    bring-up, MSI demux, and the modules' library glue
+  bcm2711/          What the BCM2711 does its own way, and the Pi 4's VL805 firmware load
+  bcm2712/          What the BCM2712 does its own way
+
+compat/             bcmpcie.library and openpci.library: forwarders, one source
+
+sfd/                pcie.sfd (the library's functions and LVOs), pcihostbridge.sfd (a module's)
 
 lspci/              Standalone AmigaOS CLI diagnostic tool
 ```
@@ -191,11 +209,11 @@ lspci/              Standalone AmigaOS CLI diagnostic tool
 | Package | Where | Purpose |
 |---|---|---|
 | `Emu68Common` | `emu68-common` | Pool allocators, `_SNPrintf`, shared utilities |
-| `GIC400` | `emu68-gic400-library` | ARM GIC-400 interrupt controller – required for MSI |
+| `GIC400` | `emu68-gic400-library` | ARM GIC-400 interrupt controller, used by the host-bridge modules |
 
 All listed dependencies must be installed before building this project. The `mailbox.resource`
-client headers the VL805 firmware reload helper uses (`<proto/mailbox.h>`) come with the toolchain
-image (amiga-build-container).
+client headers the BCM2711 module uses for the VL805 firmware load (`<proto/mailbox.h>`) come with
+the toolchain image (amiga-build-container).
 
 ---
 
@@ -221,14 +239,13 @@ If you keep dependencies in separate install trees instead, set `CMAKE_PREFIX_PA
 The CMake package `Emu68PCIe` is then importable by downstream projects:
 
 ```cmake
-find_package(Emu68PCIe REQUIRED)
-target_link_libraries(my_driver PRIVATE Emu68PCIe::pcie)
+find_package(Emu68PCIe 3.0 REQUIRED)
+target_link_libraries(my_driver PRIVATE Emu68PCIe::pcie_headers)
 ```
 
 ---
 
 ## Roadmap
 
-- [ ] Validate with additional PCIe devices beyond the VL805
 - [ ] Exercise the `openpci.library` shim with more existing openpci-aware software
 - [ ] Test multi-driver bus sharing beyond the current xhci.device use case

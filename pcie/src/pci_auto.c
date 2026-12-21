@@ -256,7 +256,6 @@ static void pciauto_setup_device(struct pci_device *dev,
 				dev->bars[slot].bus_addr = bar_value;
 				dev->bars[slot].size = bar_size;
 				dev->bars[slot].bar_response = full_bar_response;
-				dev->bars[slot].phys_addr = 0;
 				dev->bars[slot].virt_addr = NULL;
 			}
 			else
@@ -265,9 +264,6 @@ static void pciauto_setup_device(struct pci_device *dev,
 				dev->bars[slot].bus_addr = bar_value;
 				dev->bars[slot].size = bar_size;
 				dev->bars[slot].bar_response = full_bar_response;
-				dev->bars[slot].phys_addr = pci_bus_to_phys(dev, bar_value,
-															(size_t)(bar_size ? bar_size : 1),
-															PCI_REGION_TYPE, PCI_REGION_MEM);
 				dev->bars[slot].virt_addr = pci_bus_to_virt(dev, bar_value,
 															(size_t)(bar_size ? bar_size : 1),
 															PCI_REGION_TYPE, PCI_REGION_MEM);

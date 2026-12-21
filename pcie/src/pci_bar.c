@@ -11,114 +11,55 @@
 #include <pci_util.h>
 #include <pci_io.h>
 
-phys_addr_t pci_bus_to_phys(struct pci_device *dev, pci_addr_t bus_addr, size_t len, u32 mask, u32 flags)
+/* The region of @ctlr that holds @len bytes at bus address @bus_addr, or NULL. */
+static const struct pci_region *pci_region_of_bus(const struct pci_controller *ctlr, pci_addr_t bus_addr, size_t len, u32 mask, u32 flags)
 {
-	/* The root controller has the region information */
-	struct pci_controller *bus = pci_get_controller(dev->bus);
-
-	if (bus->region_count == 0)
-		return bus_addr;
-
-	for (u32 i = 0; i < bus->region_count; i++)
+	for (u32 i = 0; i < ctlr->region_count; i++)
 	{
-		struct pci_region *res = &bus->regions[i];
+		const struct pci_region *res = &ctlr->regions[i];
 
-		if ((res->flags & mask) != flags)
-			continue;
-
-		if (bus_addr < res->bus_start)
+		if ((res->flags & mask) != flags || bus_addr < res->bus_start)
 			continue;
 
 		pci_addr_t offset = bus_addr - res->bus_start;
-		if (offset >= res->size)
-			continue;
-
-		if (len > res->size - offset)
-			continue;
-
-		return res->phys_start + offset;
+		if (offset < res->size && len <= res->size - offset)
+			return res;
 	}
-
-	Kprintf("[pcie] %s: invalid physical address\n", __func__);
-	return 0;
-}
-
-pci_addr_t pci_phys_to_bus(struct pci_device *dev, phys_addr_t phys_addr, size_t len, u32 mask, u32 flags)
-{
-	/* The root controller has the region information */
-	struct pci_controller *bus = pci_get_controller(dev->bus);
-
-	if (bus->region_count == 0)
-		return (pci_addr_t)phys_addr;
-
-	for (u32 i = 0; i < bus->region_count; i++)
-	{
-		struct pci_region *res = &bus->regions[i];
-
-		if ((res->flags & mask) != flags)
-			continue;
-
-		if (phys_addr < res->phys_start)
-			continue;
-
-		phys_addr_t offset = phys_addr - res->phys_start;
-		if (offset >= res->size)
-			continue;
-
-		if (len > res->size - offset)
-			continue;
-
-		return (pci_addr_t)(res->bus_start + offset);
-	}
-
-	Kprintf("[pcie] %s: pci_phys_to_bus: invalid physical address\n", __func__);
-	return 0;
+	return NULL;
 }
 
 void *pci_bus_to_virt(struct pci_device *dev, pci_addr_t bus_addr, size_t len, u32 mask, u32 flags)
 {
-	phys_addr_t phys_addr = pci_bus_to_phys(dev, bus_addr, len, mask, flags);
-	if (!phys_addr)
-		return NULL;
-
-	/* pci_addr_t is 32-bit unless CONFIG_SYS_PCI_64BIT, so widen before the
-	 * shift: the hi/lo pair then prints correctly under either config. */
-	KprintfT("[pcie] %s: bus_addr 0x%lx%08lx -> phys_addr 0x%lx%08lx\n", __func__, (ULONG)((u64)bus_addr >> 32), (ULONG)(bus_addr & 0xffffffff), (ULONG)(phys_addr >> 32), (ULONG)(phys_addr & 0xffffffff));
-	struct pci_controller *ctlr = pci_get_controller(dev->bus);
-
-	if (phys_addr < ctlr->mmio_window_phys || phys_addr >= ctlr->mmio_window_phys + ctlr->mmio_window_size)
+	const struct pci_region *res = pci_region_of_bus(pci_get_controller(dev->bus), bus_addr, len, mask, flags);
+	if (res == NULL || res->virt_start == NULL)
 	{
-		Kprintf("[pcie] %s: address 0x%lx%08lx not in MMIO window (0x%lx%08lx-0x%lx%08lx)\n", __func__, (ULONG)(phys_addr >> 32), (ULONG)(phys_addr & 0xffffffff),
-				(ULONG)(ctlr->mmio_window_phys >> 32), (ULONG)(ctlr->mmio_window_phys & 0xffffffff),
-				(ULONG)((ctlr->mmio_window_phys + ctlr->mmio_window_size) >> 32), (ULONG)((ctlr->mmio_window_phys + ctlr->mmio_window_size) & 0xffffffff));
+		/* pci_addr_t is 32-bit unless CONFIG_SYS_PCI_64BIT, so widen before the
+		 * shift: the hi/lo pair then prints correctly under either config. */
+		Kprintf("[pcie] %s: bus address 0x%lx%08lx is in no window the 68k can reach\n", __func__,
+				(ULONG)((u64)bus_addr >> 32), (ULONG)(bus_addr & 0xffffffff));
 		return NULL;
 	}
 
-	if (phys_addr + len > ctlr->mmio_window_phys + ctlr->mmio_window_size)
-	{
-		Kprintf("[pcie] %s: address 0x%lx%08lx+0x%lx%08lx exceeds MMIO window (0x%lx%08lx-0x%lx%08lx)\n", __func__, (ULONG)(phys_addr >> 32), (ULONG)(phys_addr & 0xffffffff), (ULONG)(len >> 32), (ULONG)(len & 0xffffffff), (ULONG)(ctlr->mmio_window_phys >> 32), (ULONG)(ctlr->mmio_window_phys & 0xffffffff), (ULONG)((ctlr->mmio_window_phys + ctlr->mmio_window_size) >> 32), (ULONG)((ctlr->mmio_window_phys + ctlr->mmio_window_size) & 0xffffffff));
-		return NULL;
-	}
-
-	KprintfT("[pcie] %s: phys_addr 0x%lx%08lx -> virt_addr 0x%lx\n", __func__, (ULONG)(phys_addr >> 32), (ULONG)(phys_addr & 0xffffffff),
-			(ULONG)(ctlr->mmio_window_virtual + (phys_addr - ctlr->mmio_window_phys)));
-
-	return ctlr->mmio_window_virtual + (phys_addr - ctlr->mmio_window_phys);
+	return res->virt_start + (bus_addr - res->bus_start);
 }
 
 pci_addr_t pci_virt_to_bus(struct pci_device *dev, void *virt_addr, size_t len, u32 mask, u32 flags)
 {
-	struct pci_controller *ctlr = pci_get_controller(dev->bus);
+	const struct pci_controller *ctlr = pci_get_controller(dev->bus);
+	const u8 *virt = (const u8 *)virt_addr;
 
-	u8 *virtual_address = (u8 *)virt_addr;
-	if (virtual_address < ctlr->mmio_window_virtual || virtual_address >= ctlr->mmio_window_virtual + ctlr->mmio_window_size)
+	for (u32 i = 0; i < ctlr->region_count; i++)
 	{
-		Kprintf("[pcie] %s: address 0x%lx not in MMIO window (0x%lx-0x%lx)\n", __func__, (ULONG)virt_addr,
-				(ULONG)ctlr->mmio_window_virtual, (ULONG)(ctlr->mmio_window_virtual + ctlr->mmio_window_size));
-		return 0;
+		const struct pci_region *res = &ctlr->regions[i];
+
+		if ((res->flags & mask) != flags || res->virt_start == NULL || virt < res->virt_start)
+			continue;
+
+		ULONG offset = (ULONG)(virt - res->virt_start);
+		if (offset < res->size && len <= res->size - offset)
+			return (pci_addr_t)(res->bus_start + offset);
 	}
 
-	phys_addr_t phys_addr = ctlr->mmio_window_phys + (ULONG)(virtual_address - ctlr->mmio_window_virtual);
-	return pci_phys_to_bus(dev, phys_addr, len, mask, flags);
+	Kprintf("[pcie] %s: address 0x%lx is in no window of the bridge\n", __func__, (ULONG)virt_addr);
+	return 0;
 }
-

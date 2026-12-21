@@ -2,31 +2,42 @@
 
 ## Architecture Notes
 
-**Two public libraries:**
-- `bcmpcie.library` — full BCM2711-specific API (openpci v2 + BCM extensions v3 tag API)
-- `openpci.library` — thin shim over bcmpcie for classic openpci compatibility; new code should use bcmpcie directly
+**Three layers, each its own binary:**
+- `pcie.library`: the generic PCI code and the public API (openpci v2 + v3 tag API + PCIe extensions). It knows no SoC and opens neither `gic400.library` nor `mailbox.resource`.
+- `<name>.hostbridge`: one module per SoC's PCIe host bridge (`bcm2711-pcie`, `bcm2712-pcie`), an AmigaOS library with the seven calls of `sfd/pcihostbridge.sfd`. `pcie.library` is its only caller.
+- `bcmpcie.library` (the library's name before 3.0) and `openpci.library`: forwarders, one jump per LVO; new code opens `pcie.library`.
 
-**Source layout:** generic PCIe core lives in `pcie/src/` (glob-compiled into the library); the AmigaOS library glue (entry point, LVO handlers, jump table) lives in `bcmpcie.library/src/`.
+**Finding the bridge** (`pcie.library/src/pcie_main.c`, first `LibOpen`): every device-tree node with `device_type = "pci"` that is not disabled; for each of its `compatible` strings, less the vendor prefix, `OpenLibrary("<name>.hostbridge")` and `HBAttach(node)`. A module returns NULL for a node it does not drive. The bcm2712 module takes only the alias `pcie1` and needs `/emu68/bcm2712-pcie1`; the RP1's bridge (pcie2) is Emu68's and is never touched.
+
+**The contract** (`hostbridge/include/libraries/pcihostbridge.h`): `struct PCIHostBridge` describes the bridge as data (outbound and inbound windows, bus range, MSI address and data base, number of message slots). Configuration access is one call, `HBMapConfig()`, which returns a pointer the core reads and writes itself, valid until the next call, under `base->semaphore`. Interrupt sources are numbers: `PCIHB_INT_MSG(slot)` and `PCIHB_INT_PIN(devfn, pin)`. The core keeps what is PCI (pin swizzle, slot pool, MSI/MSI-X capability programming, which server serves which vector); the module keeps what is the bridge's (GIC lines, gic400, the demux interrupt). The core's wrappers are in `pcie/include/pci_host.h`; nothing else in the core may include a module header.
+
+**The Broadcom modules** share `hostbridge/brcmstb/` as sources, compiled once per module with that SoC's `brcm_soc.h` and its `const struct brcm_pcie_cfg brcm_pcie_soc`, so LTO folds the SoC's choices and neither binary carries the other's code. `brcm_pcie_attach()` is the bring-up as a list of named steps in Linux's order (`drivers/pci/controller/pcie-brcmstb.c`); what differs per SoC is a cfg hook or quirk, never an `if (soc)`.
+
+**Source layout:** the generic core is `pcie/src/` (glob-compiled into the library); the library glue (entry point, LVO handlers, jump table) is `pcie.library/src/`.
 
 **Key module roles:**
 
 | Module | Role |
 |---|---|
-| `pcie/src/pcie_brcmstb.c` | BCM STB controller bring-up, port training (ported from Linux) |
-| `pcie/src/pcie_brcmstb_msi.c` | Interrupt back-end: gic400 registration, BCM2711 MSI demux (slot bind/mask, dispatch ISR) |
+| `pcie.library/src/pcie_main.c` | Library entry point, host-bridge discovery, controller list, device list, jump table |
+| `pcie.library/src/pcie_irq.c` | Interrupt LVOs: argument checks, `base->semaphore` for alloc/free/add/rem, errno → `PCIE_ERR_*`; `MaskIntVector`/`UnmaskIntVector` take no lock |
 | `pcie/src/pci_auto.c` | BAR sizing and resource auto-configuration |
-| `pcie/src/pci_irq.c` | Interrupt core: choice of type, demux-slot pool, servers, runtime mask (`pci_irq.h` holds the vocabulary and every core prototype) |
+| `pcie/src/pci_irq.c` | Interrupt core: choice of type, message-slot pool, servers, runtime mask (`pci_irq.h` holds the vocabulary and every core prototype) |
 | `pcie/src/pcie_msi.c`, `pcie_msix.c`, `pci_int.c` | One interrupt type each: probe-time discovery and device programming |
 | `pcie/src/pci_probe.c` | Bus enumeration |
-| `pcie/src/vl805_reset.c` | VL805 firmware reload via `mailbox.resource` after PCIe reset |
-| `bcmpcie.library/src/pcie_main.c` | Library entry point, device list, jump table |
-| `bcmpcie.library/src/pcie_irq.c` | Interrupt LVOs: argument checks, `base->semaphore` for alloc/free/add/rem, errno → `PCIE_ERR_*`; `MaskIntVector`/`UnmaskIntVector` take no lock |
+| `hostbridge/brcmstb/brcmstb.c` | Broadcom STB bridge bring-up and shutdown, config window, MDIO |
+| `hostbridge/brcmstb/brcmstb_irq.c` | gic400 registration, the MSI demux (slot bind/mask, dispatch ISR), INTx lines |
+| `hostbridge/brcmstb/brcmstb_lib.c` | A module's resident and its seven LVOs |
+| `hostbridge/bcm2711/bcm2711.c` | BCM2711: device tree, resets (RGR1), VL805 firmware load in `HBBusReady` |
+| `hostbridge/bcm2712/bcm2712.c` | BCM2712: Emu68's nodes, reset controller and rescal, PLL for 54 MHz, UBUS remap, QoS, CLKREQ# |
+| `hostbridge/support/pci_dt.c` | `ranges`/`dma-ranges` iterator and `interrupt-map` lookup, linked into each module |
+| `compat/src/` | The forwarders |
 
 **`pci_dev.reserved`** is repurposed as a back-pointer to the internal `pci_device` struct. Do not overwrite it.
 
-**VL805:** The VIA VL805 USB chip on Pi 4 needs firmware loaded via VideoCore mailbox (`mailbox.resource`) after PCIe link training completes (see `pcie/src/vl805_reset.c`).
+**VL805:** The VIA VL805 USB chip on Pi 4 needs firmware loaded via VideoCore mailbox (`mailbox.resource`) after the bus is enumerated: the firmware finds the chip by its PCI address (`bcm2711_bus_ready()` in `hostbridge/bcm2711/bcm2711.c`).
 
-**VL805 link power:** the root port advertises no ASPM (`pcie_brcmstb.c`). The VL805 firmware
+**VL805 link power:** the root port advertises no ASPM (`brcm_pcie_setup_root_port_late()` in `brcmstb.c`). The VL805 firmware
 enables L0s and L1 on its own end (LnkCtl 0x43) and reports acceptable latencies of 0, the state
 Linux had on the Pi 4 before RPi commit e6c33030b6e1. The link sits in L1 whenever it is idle.
 Measured on a Pi 4 with LnkCtl 0x43, 0x42 and 0x40: no physical, data link or transaction layer
@@ -38,22 +49,36 @@ a clear the Header Log keeps its old contents, as the specification allows: read
 the First Error Pointer is valid. The DevSta error bits are not sticky, so they describe this
 boot only.
 
-**Reading registers without a build:** ARexx `IMPORT()` on the Amiga reads them directly. Root
-complex registers at 0xF7500000 (little-endian); a device's configuration space through the
+**BCM2712 specifics** (all in `bcm2712.c`, each with the Linux function it follows): the bridge
+is reset through the SoC's reset controller and the PHY calibration (rescal) is run even though
+its done bit is already set, both found through the node's `resets`; PERST# is a register of the bridge, so it is never
+written while the bridge is in reset (`BRCM_QUIRK_PERST_IN_BRIDGE`); the UBUS remap of the inbound
+window is written whole (enabling it alone keeps the bootloader's address and misplaces all DMA);
+CLKREQ# is ignored until the link is up and the reference clock is then driven always. An empty
+slot is not an error there: the root port stays enumerated, PERST# asserted. Before a slot counts
+as empty its power is switched off and on once and the link started again
+(`slot_power_cycle`): a drive left powered with PERST# asserted for more than 15 to 30 s stops
+answering, and AmigaOS starts later than that. The power enable is RP1 GPIO 28, written through
+the RP1's atomic set/clear aliases, on the Pi 5 board only and only if the bootloader left the
+pin as an output that is on.
+
+**Reading registers without a build:** ARexx `IMPORT()` on the Amiga reads them directly. On the
+Pi 4, root complex registers at 0xF7500000 (little-endian); a device's configuration space through the
 root complex's data window at +0x8000, after writing `bus << 20 | dev << 15 | fn << 12` to
 EXT_CFG_INDEX (+0x9000). On the Pi 4 the VL805's BAR0 sat at 0xFA000000. ARexx `x2d()` is
 signed 32-bit: compare addresses against decimal constants.
 
 ## Role
 
-- `bcmpcie.library` is a real AmigaOS dynamic library opened by name (`OpenLibrary("bcmpcie.library", 1)`), shared by multiple consumers. It is built ROM-able (no writable `.data`/`.bss`, enforced by the `ASSERT` in the shared module layout script, applied by `emu68_module_layout`).
+- `pcie.library` is a real AmigaOS dynamic library opened by name (`OpenLibrary("pcie.library", 3)`), shared by multiple consumers. It and the host-bridge modules are built ROM-able (no writable `.data`/`.bss`, enforced by the `ASSERT` in the shared module layout script, applied by `emu68_module_layout`).
 - Consumers (e.g. `emu68-xhci-driver`, `lspci`) open it by name and link only against the SFD-generated headers (`Emu68PCIe::pcie_headers`), not a static archive.
-- `openpci.library` is a thin shim that opens `bcmpcie.library` on first use and forwards the classic openpci API (no BCM2711 extensions).
+- `openpci.library` and `bcmpcie.library` are thin shims that open `pcie.library` on first use and jump to the same LVO there: openpci the classic openpci calls (to -252), bcmpcie all of them (to -378).
+- `pci_bus()` returns `EmuPCIeBus` while a bus is up. It has the value the old `BCM2711PCIeBus` had, so a 2.x binary's test still passes on any SoC.
 - `lspci` is the standalone bring-up and debugging tool for enumeration and BAR assignment.
 
 ## Build Commands
 
-Required installed dependencies: `emu68-common` and `emu68-gic400-library`. The `mailbox.resource` client headers (VL805 firmware reload) come with the toolchain image. The top-level project builds three targets: `pcie_library` (output `bcmpcie.library`), `openpci_library` (output `openpci.library`), and `lspci`.
+Required installed dependencies: `emu68-common` and `emu68-gic400-library`. The `mailbox.resource` client headers (VL805 firmware reload) come with the toolchain image. The top-level project builds `pcie_library` (`pcie.library`), `bcm2711_pcie_hostbridge` and `bcm2712_pcie_hostbridge`, `bcmpcie_library` and `openpci_library` (the forwarders), and `lspci`. The version of everything but `openpci.library` is the top `project()`'s; openpci's is in `compat/CMakeLists.txt`.
 
 Build through the superbuild's container wrapper — never host `cmake` (build trees
 are configured at `/work` inside the toolchain container), from the
@@ -67,11 +92,11 @@ Debug backend: `EMU68_CONFIGURE_ARGS="-DEMU68_DEBUG_BACKEND=serial" ./scripts/do
 (default `pistorm` | `serial` | `off`). Selected stack-wide via `emu68-common`; `serial` prints
 through Exec `RawPutChar`, and every backend is ROM-able.
 
-SFD headers are generated at build time by emu68-common's `emu68_sfd_headers()` (`Emu68CommonSfd.cmake`; target `pcie_library_sfd_headers`) from `sfd/bcmpcie.sfd` into `build/bcmpcie.library/generated/include`.
+SFD headers are generated at build time by emu68-common's `emu68_sfd_headers()` (`Emu68CommonSfd.cmake`; target `pcie_library_sfd_headers`) from `sfd/pcie.sfd` and `sfd/pcihostbridge.sfd` into `build/pcie.library/generated/include`.
 
 ## SFD and Jump Table Discipline
 
-- The SFD file (`sfd/bcmpcie.sfd`) and the C jump table in `bcmpcie.library/src/pcie_main.c` must stay in sync at all times.
+- The SFD file (`sfd/pcie.sfd`) and the C jump table in `pcie.library/src/pcie_main.c` must stay in sync at all times; so must the trampolines and table in `compat/src/`, and `sfd/pcihostbridge.sfd` with the table in `hostbridge/brcmstb/brcmstb_lib.c`.
 - LVO offset comments are documentation only but must reflect the actual position of each entry. Each slot is 6 bytes; LVOs run in steps of 6 (e.g. -30, -36, -42, …).
 - When adding entries, append at the end of the table and assign the next available LVO. Update the section comment if starting a new group.
 - **Default removal policy: do NOT remove an entry and renumber.** Instead, replace it with a null stub (`(APTR)LibStub_<Name>` or `(APTR)NULL`) and mark it reserved/deprecated in the SFD (e.g. `* RESERVED (was FooBar)`). Only renumber when explicitly asked to compact the table.
@@ -92,19 +117,21 @@ SFD headers are generated at build time by emu68-common's `emu68_sfd_headers()` 
 
 - `LibLogicToPhysic` and `LibPhysicToLogic` handle two address spaces:
   - **BAR windows**: `virt_addr` ↔ `bus_addr` are both in the BAR cache; offset arithmetic applied directly.
-  - **DMA RAM (Fast RAM)**: logical == ARM physical (1:1), so `pci_phys_to_bus` / `pci_bus_to_phys` are used as fallback.
+  - **DMA RAM (Fast RAM)**: looked up in the controller's `PCI_REGION_SYS_MEMORY` regions with `pci_virt_to_bus` / `pci_bus_to_virt`; an address outside them gives NULL.
 - Both functions return NULL when no `pci_dev` is supplied.
 - `LibObtainPCIRegion` only searches MEM BARs; IO BARs (`bar->type == PCI_REGION_IO`) are skipped per spec: "This function can only gain access to memory mapped regions, not to IO mapped regions."
 
 ## Code Handling
 
-- Be conservative with public PCIe API changes; `emu68-xhci-driver` opens `bcmpcie.library` by name and depends on its LVO/SFD ABI. Adding/removing/reordering jump-table entries breaks resident consumers.
+- Be conservative with public PCIe API changes; `emu68-xhci-driver` and `emu68-nvme-driver` open `pcie.library` by name and depend on its LVO/SFD ABI; older builds reach the same table through `bcmpcie.library`. Adding/removing/reordering jump-table entries breaks resident consumers.
 - The library is opened concurrently by multiple consumers — keep shared/global state safe under `base->semaphore`, and avoid baking in single-owner assumptions.
-- Preserve the current BCM2711 + VL805 assumptions unless the task is explicitly widening hardware support.
-- Licensing was audited against U-Boot/Linux provenance. Preserve existing file-level SPDX headers; do not overwrite the special non-GPL provenance on `pcie/include/bcm2711.h`.
+- SoC knowledge belongs in a host-bridge module. The core must build without any `hostbridge/` header but `libraries/pcihostbridge.h`.
+- The BCM2711 module must keep behaving as 2.8 did (the Pi 4's VL805 and the CM4's slot depend on it) unless the task says otherwise.
+- Licensing was audited against U-Boot/Linux provenance. Preserve existing file-level SPDX headers; do not overwrite the special non-GPL provenance on `hostbridge/brcmstb/bcm2711.h`.
 
 ## Validation
 
 - Small changes can be validated in this repo alone.
 - Changes to enumeration, BAR assignment, or MSI setup should be validated with both library consumers and `lspci` where possible.
+- A change to `hostbridge/brcmstb/` affects both Pis: the PI5 loads its module from `LIBS:`, the CM4 needs a new Kickstart.
 - Interface or behavior changes affecting xHCI should also be validated by rebuilding `emu68-xhci-driver`, preferably through `emu68-driver-stack`.

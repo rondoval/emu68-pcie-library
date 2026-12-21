@@ -25,7 +25,8 @@
 #include <exec/interrupts.h>
 #include <types.h>
 #include <bits.h>
-#include <libraries/bcmpcie.h> /* PCI_IRQ_*: the values of pci_device.active.mode */
+#include <libraries/pcie.h> /* PCI_IRQ_*: the values of pci_device.active.mode */
+#include <libraries/pcihostbridge.h>
 
 #if defined(__INTELLISENSE__)
 #define asm(x)
@@ -37,7 +38,7 @@
 #define CONFIG_PHYS_64BIT /* CPU physical addresses are 64-bit (phys_addr_t = u64) */
 // #define CONFIG_PCI_MAP_SYSTEM_MEMORY     /* define if Fast RAM has a 1:1 virt-to-phys mapping */
 #define CONFIG_NR_DRAM_BANKS 4 /* number of Fast RAM regions exposed to the allocator (Pi4 has 3 + 1 reserved) */
-#define MSI_MAX_VECTORS 32	   /* controller demux width = size of the generic slot/token pool; sized to the BCM2711 MSI register width */
+#define MSI_MAX_VECTORS 32	   /* size of the message-slot pool (a 32-bit map); a bridge with more slots is used up to this many */
 
 typedef uint64_t u64;
 
@@ -83,6 +84,8 @@ typedef u32 pci_dev_t;
  * @phys_start: Corresponding CPU physical address
  * @size:       Size of the window in bytes
  * @flags:      PCI_REGION_* flags describing the region type
+ * @virt_start: Where the 68k sees @phys_start: the host bridge's mapping for
+ *              an outbound window, the address itself for system memory
  * @bus_lower:  Rolling allocation pointer; auto-config advances this as BARs
  *              are assigned.  Reset to bus_start by pciauto_config_init().
  */
@@ -92,6 +95,7 @@ struct pci_region
 	phys_addr_t phys_start; /* corresponding CPU physical address */
 	pci_size_t size;		/* size of the window in bytes */
 	u32 flags;				/* PCI_REGION_* type flags (e.g. PCI_REGION_MEM, PCI_REGION_IO, PCI_REGION_PREFETCH) */
+	u8 *virt_start;			/* 68k address of phys_start */
 
 	pci_addr_t bus_lower; /* rolling BAR-allocation pointer; advanced by pciauto_config_device(), reset by pciauto_config_init() */
 };
@@ -117,53 +121,36 @@ struct pci_device_id
 };
 
 /**
- * struct pci_controller - BCM2711 PCIe root complex state
+ * struct pci_controller - one host bridge, as pcie.library sees it
  *
- * One instance is allocated per physical PCIe controller.  Holds the MMIO
- * window mapping, the outbound address-translation regions, the MSI
- * aggregation state, the list of all buses reachable from this controller,
- * and the INTx routing table.
+ * The bridge itself is driven by a host bridge module (libraries/
+ * pcihostbridge.h): @host is that module's library base and @hb what its
+ * HBAttach() returned.  Everything else here is PCI: the address regions
+ * devices are placed in, the buses found behind the bridge, and the pool of
+ * the bridge's message-interrupt slots.
  */
 struct pci_controller
 {
-	struct ExecBase *sysBase; /* the library's, set before probe */
-	APTR base;				 /* virtual base address of the PCIe RC register block */
-	u32 gen;				 /* PCIe generation to negotiate (1–3 on BCM2711/BCM2712) */
-	BOOL ssc;				 /* TRUE to enable spread-spectrum clocking on the RC */
-	BOOL bcm2712_mode;			 /* TRUE on Raspberry Pi 5 BCM2712 PCIe1 (/emu68/bcm2712-pcie1) */
-	pci_addr_t bcm2712_bar_bus;	 /* PCIe bus base for Pi 5 outbound MMIO window */
-	CONST_STRPTR compatible; /* device-tree compatible string used to identify this controller */
-	u32 hw_rev;				 /* hardware revision read from the RC revision register */
-
-	phys_addr_t mmio_window_phys; /* CPU physical address of the outbound MMIO aperture */
-	u8 *mmio_window_virtual;	  /* CPU virtual address of the outbound MMIO aperture */
-	size_t mmio_window_size;	  /* size of the outbound MMIO aperture in bytes */
+	struct MinNode node;		 /* linkage in the library's list of controllers */
+	struct ExecBase *sysBase;	 /* the library's */
+	struct Library *host;		 /* the host bridge module, open from attach to detach */
+	struct PCIHostBridge *hb;	 /* the module's description of the bridge; read-only here */
 
 	u32 region_count;			/* number of entries in the regions array */
-	struct pci_region *regions; /* array of all outbound address-translation windows */
+	struct pci_region *regions; /* the bridge's outbound windows, then the system memory its inbound windows cover */
 
 	struct pci_region *pci_io;		 /* pointer into regions[] for the I/O window (or NULL) */
 	struct pci_region *pci_mem;		 /* pointer into regions[] for the non-prefetchable memory window (or NULL) */
 	struct pci_region *pci_prefetch; /* pointer into regions[] for the prefetchable memory window (or NULL) */
 
-	CONST_STRPTR dt_node_name; /* device-tree node name, used for diagnostic messages */
-
 	u32 bus_number_base; /* bus number of the root bus; non-zero when multiple controllers share the bus-number space */
 	u32 bus_number_last; /* highest bus number assigned so far during enumeration */
 
-	struct pcie_msi
-	{
-		pci_addr_t target_addr;						/* MSI doorbell PCI address programmed into device MSI capability registers */
-		struct Interrupt *servers[MSI_MAX_VECTORS]; /* Exec Interrupt server bound to each demux slot, NULL if none; a slot is unmasked only while bound */
-		u32 used;									/* bitmap of reserved demux slots (bit i = slot i allocated) */
-		s32 gic_irq;								/* GIC-400 SPI interrupt line for the BCM2711 MSI aggregation interrupt */
-		struct Interrupt isr;						/* Exec Interrupt structure registered with gic400.library for MSI dispatch */
-	} msi;
+	u32 msi_slots; /* message slots in the pool: hb->hb_MsgSlots, at most MSI_MAX_VECTORS */
+	u32 msi_used;  /* bitmap of reserved slots (bit i = slot i allocated) */
 
-	struct MinList buses;		/* doubly-linked list of all pci_bus structs reachable from this controller */
-	struct Library *gic400Base; /* gic400.library, open from probe to remove: the MSI demux interrupt and per-device INTx */
-
-	s32 INT_x_mapping[4]; /* absolute GIC-400 IRQ (SPI + 32, as DT_GetInterrupt) for INTx pins A–D (index 0–3); 0 if not connected */
+	struct pci_bus *root_bus; /* the bridge's own bus, first in buses */
+	struct MinList buses;	  /* doubly-linked list of all pci_bus structs reachable from this controller */
 };
 
 /**
@@ -210,8 +197,7 @@ struct pci_bar_info
 	pci_size_t bar_response; /* raw BAR sizing response (all-1s write-back) including flag bits;
 								for 64-bit MEM BARs this is the full bar64 value; */
 	/* NOTE: size and bar_response widen to u64 when CONFIG_SYS_PCI_64BIT is enabled */
-	phys_addr_t phys_addr; /* ARM physical address; 0 for I/O BARs (BCM2711 does not map PCI I/O) */
-	void *virt_addr;	   /* emu68 virtual address; NULL for I/O BARs */
+	void *virt_addr;		 /* 68k address; NULL for I/O BARs (PCI I/O is not mapped) */
 };
 
 /**
@@ -263,7 +249,7 @@ struct pci_device
 	{
 		u8 pin;			 /* raw PCI_INTERRUPT_PIN (1=INTA..4=INTD, 0 = no INTx) */
 		u8 pin_routed;	 /* pin after bridge swizzle; written back to PCI_INTERRUPT_LINE */
-		u32 gic_irq;	 /* absolute GIC-400 IRQ from INT_x_mapping[]; 0 = not routed (no INTx) */
+		u32 source;		 /* the bridge's interrupt source for the routed pin, PCIHB_INT_PIN(); 0 = no INTx */
 		BOOL prefer_msi; /* legacy EnableMSI() hint: prefer MSI over INTx (never MSI-X) */
 	} intx;
 
@@ -272,8 +258,8 @@ struct pci_device
 	{
 		u32 mode;					/* PCI_IRQ_INTX, PCI_IRQ_MSI or PCI_IRQ_MSIX; 0 when idle */
 		u16 nvec;					/* number of vectors allocated */
-		s32 slots[MSI_MAX_VECTORS]; /* controller demux slot per vector (MSI and MSI-X only) */
-		struct Interrupt *intx_server; /* INTx: the server registered with gic400, NULL if none (MSI/MSI-X: pcie->msi.servers[slot]) */
+		s32 slots[MSI_MAX_VECTORS]; /* the bridge's message slot per vector (MSI and MSI-X only) */
+		struct Interrupt *servers[MSI_MAX_VECTORS]; /* the server attached to each vector, NULL if none (INTx: vector 0) */
 	} active;
 
 	u8 header_type;				 /* PCI header type [6:0] (multifunction bit cleared):

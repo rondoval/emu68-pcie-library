@@ -1,0 +1,27 @@
+==id $Id: pcihostbridge.sfd 3.0.0 $
+* A PCI host bridge module, "<name>.hostbridge"; see libraries/pcihostbridge.h
+==base _PCIHostBridgeBase
+==basetype struct Library *
+==libname pcihostbridge
+==bias 30
+==public
+==include <exec/types.h>
+==include <exec/interrupts.h>
+==include <libraries/pcihostbridge.h>
+* -30: Bring up the bridge a device-tree node describes; NULL when the node is
+* not this module's or the bridge does not come up
+struct PCIHostBridge *HBAttach(APTR dtNode) (A0)
+* -36: Shut the bridge down and free the structure
+void HBDetach(struct PCIHostBridge *bridge) (A0)
+* -42: The 4 KiB of configuration space (little-endian) of one function, NULL
+* when it cannot be reached; valid until the next HBMapConfig
+APTR HBMapConfig(struct PCIHostBridge *bridge, ULONG bus, ULONG devfn) (A0,D0,D1)
+* -48: pcie.library has enumerated the buses and assigned every BAR
+void HBBusReady(struct PCIHostBridge *bridge) (A0)
+* -54: Attach an Exec interrupt server to an interrupt source and enable it
+LONG HBAddIntServer(struct PCIHostBridge *bridge, ULONG source, struct Interrupt *server) (A0,D0,A1)
+* -60: Disable an interrupt source and detach its server
+void HBRemIntServer(struct PCIHostBridge *bridge, ULONG source, struct Interrupt *server) (A0,D0,A1)
+* -66: Mask or unmask a message source; callable from an interrupt server
+void HBSetIntMask(struct PCIHostBridge *bridge, ULONG source, BOOL masked) (A0,D0,D1)
+==end

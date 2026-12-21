@@ -11,11 +11,11 @@
  * at probe (pci_msi_init), so programming an allocation cannot fail.
  *
  * Multi-message MSI is supported: the device is given a 2^k-aligned contiguous
- * block of controller demux slots, the Multiple-Message-Enable field is set to
+ * block of the bridge's message slots, the Multiple-Message-Enable field is set to
  * log2(nvec), and the device ORs the vector index into the low bits of the base
- * data so vector i lands on slot base+i at the controller MSI demux.  The
+ * data so vector i lands on slot base+i at the host bridge.  The
  * message (address/data) is supplied by the controller back-end via
- * brcm_msi_compose_msg() — this file holds no controller specifics.
+ * pci_irq_msg() — this file holds no controller specifics.
  */
 
 #define __NOLIBBASE__
@@ -29,7 +29,6 @@
 #include <pci_capability.h>
 #include <pci_io.h>
 #include <pci_util.h>
-#include <pcie_brcmstb.h>
 
 /* Largest power of two <= v (v >= 1). */
 static inline u32 rounddown_pow2(u32 v)
@@ -85,8 +84,7 @@ static void pci_msi_write_msg(struct pci_device *dev, u32 nvec)
 	 * device ORs the vector index into the low bits (slots are 2^k-aligned). */
 	u32 address_lo, address_hi;
 	u16 data;
-	brcm_msi_compose_msg(pci_get_controller(dev->bus), dev->active.slots[0],
-						 &address_lo, &address_hi, &data);
+	pci_irq_msg(pci_get_controller(dev->bus), dev->active.slots[0], &address_lo, &address_hi, &data);
 
 	u32 mme = (u32)__builtin_ctz(nvec); /* log2 */
 	u16 msgctl;

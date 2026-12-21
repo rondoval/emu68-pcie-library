@@ -1,15 +1,21 @@
-# bcmpcie.library — Driver Developer Guide
+# pcie.library — Driver Developer Guide
 
-This guide covers using `bcmpcie.library` to write an AmigaOS driver that accesses a PCIe
-device on Raspberry Pi 4 or Compute Module 4 (CM4).  It is aimed at driver authors rather
-than end users.  The Raspberry Pi 4 has a VIA VL805 USB 3.0 controller hardwired to the
-PCIe bus.  The CM4 exposes the PCIe interface externally; common use cases include NVMe
-storage (as on PiStorm32-lite) and other PCIe endpoints.
+This guide covers using `pcie.library` to write an AmigaOS driver for a PCIe device on a
+Raspberry Pi under Emu68: a Pi 4, Pi 400 or Compute Module 4 (CM4), or the external PCIe
+connector of a Pi 5.  It is aimed at driver authors rather than end users.  The Raspberry Pi 4
+has a VIA VL805 USB 3.0 controller hardwired to the PCIe bus.  The CM4 and the Pi 5 expose the
+bus on a connector; common uses include NVMe storage (as on PiStorm32-lite) and other PCIe
+endpoints.
+
+Until 3.0 the library was called `bcmpcie.library`.  That name still exists as a forwarder
+(§14), and the headers `<libraries/bcmpcie.h>` and `<libraries/bcmpcie_errors.h>` include the
+new ones, but `proto/bcmpcie.h` is gone: new code includes `proto/pcie.h`.
 
 For installation and build instructions see [README.md](README.md).
 The bundled `lspci` command described there is also the quickest way to confirm
 that enumeration, BAR assignment, and capability discovery are behaving as
-expected before you start debugging a driver.
+expected before you start debugging a driver.  §16 is for a different reader: someone adding
+support for another PCIe host bridge.
 
 ---
 
@@ -22,9 +28,9 @@ must be open to call it and whether it is forwarded by the `openpci.library` shi
 |---|---|---|---|
 | **[openpci]** | Classic openpci-compatible API | -30 to -192 | Yes |
 | **[openpci v3]** | Tag-based openpci v3 additions | -204 to -252 | Yes |
-| **[bcmpcie extension]** | BCM2711-specific, not in the shim | -258 and beyond | **No** |
+| **[pcie extension]** | This library's own calls, not in the openpci shim | -258 and beyond | **No** |
 
-New drivers should open `bcmpcie.library` directly to access the full API.
+New drivers should open `pcie.library` directly to access the full API.
 `openpci.library` is a compatibility shim for existing binaries that already open it by
 name.  It is mainly intended for openpci-aware tooling and compatibility probes;
 driver compatibility with historical third-party binaries should still be
@@ -32,13 +38,13 @@ validated case by case.
 
 ---
 
-## 1. BCM2711 / RPi4 Hardware Context
+## 1. Hardware Context
 
 ### Architecture
 
-The Raspberry Pi 4 and CM4 each expose a single PCIe root port driven by the Broadcom
-STB PCIe controller embedded in the BCM2711 SoC.  On the Raspberry Pi 4 the bus topology
-is fixed by the board:
+A Raspberry Pi has one PCIe root port for devices, driven by a Broadcom STB PCIe bridge inside
+the SoC (BCM2711 on the Pi 4 and CM4, BCM2712 on the Pi 5).  On the Raspberry Pi 4 the bus
+topology is fixed by the board:
 
 ```
 Root Port (BCM2711 STB PCIe, bus 0)
@@ -47,19 +53,25 @@ Root Port (BCM2711 STB PCIe, bus 0)
                             (VL805 USB 3.0, hardwired on RPi4)
 ```
 
-On the CM4 the PCIe interface is exposed on the high-density connector; any endpoint or
-downstream bridge may be attached there.
+On the CM4 the port is on the high-density connector, on the Pi 5 on the FPC connector; any
+endpoint or downstream bridge may be attached there.  (The Pi 5 has a second bridge, to its RP1
+I/O chip.  Emu68 runs that one itself and the library never sees it.)
 
-The library handles controller bringup, link negotiation, bus enumeration, BAR allocation
-and VL805 firmware reload entirely inside `LibOpen()`.  By the time `OpenLibrary()` returns
-the entire bus is configured and every `pci_dev` is ready to use.
+`pcie.library` is the same on every Pi.  What differs between the SoCs is in a *host-bridge
+module*, a small library per SoC (`bcm2711-pcie.hostbridge`, `bcm2712-pcie.hostbridge`) that
+`pcie.library` finds through the device tree and loads by itself; a driver never opens one.
+
+The library and its module handle bridge bring-up, link negotiation, bus enumeration, BAR
+allocation and, on a Pi 4, the VL805 firmware load entirely inside `LibOpen()`.  By the time
+`OpenLibrary()` returns the entire bus is configured and every `pci_dev` is ready to use.
 
 ### Advantages over classic Amiga PCI boards
 
-- **MSI instead of shared IRQ lines.**  BCM2711 MSI delivers per-device vectored interrupts
+- **MSI instead of shared IRQ lines.**  The bridge's MSI delivers per-device vectored interrupts
   — no sharing, no polling, lower latency.  INTx remains available and, unlike MSI, can be
   shared between functions (see §9).
-- **PCIe bandwidth.**  The BCM2711 controller negotiates up to PCIe Gen 2 ×1 (~500 MB/s),
+- **PCIe bandwidth.**  The BCM2711 negotiates up to PCIe Gen 2 ×1 (~500 MB/s), the BCM2712
+  Gen 2 by default and Gen 3 when the Pi's `config.txt` asks for it,
   versus the 133 MB/s ceiling of a 32-bit 33 MHz PCI bus.
 - ** DMA in both directions.**  The PCIe engine can read from and write to Fast
   RAM directly — no bounce buffers required.  A PCIe card writing to Fast RAM works as
@@ -68,10 +80,14 @@ the entire bus is configured and every `pci_dev` is ready to use.
 ### Limitations
 
 - **Single root port.**  There is one PCIe port.  On the Raspberry Pi 4 the downstream
-  topology is fixed by the board (bridge + VL805).  On the CM4 any endpoint may be
-  attached.  Neither variant supports hotplug.
+  topology is fixed by the board (bridge + VL805).  On the CM4 and the Pi 5 any endpoint may
+  be attached.  No variant supports hotplug.
 
-- **No IO space — hardware limitation.**  The BCM2711 PCIe controller has no IO aperture;
+- **A missing device.**  On a Pi 4 or CM4 a link that does not come up makes `OpenLibrary()`
+  fail.  On the Pi 5 the port is a slot that may be empty: the library opens and shows the
+  root port alone.  Either way, find your device before you count on it.
+
+- **No IO space — hardware limitation.**  The Broadcom bridge has no IO aperture;
   IO BARs are not assigned.
 
 - **Two layers of address translation.**  PCIe MMIO windows are placed at high ARM physical
@@ -84,27 +100,27 @@ the entire bus is configured and every `pci_dev` is ready to use.
 
 ### Opening
 
-Open `bcmpcie.library` by name:
+Open `pcie.library` by name, version 3 (the first under this name):
 
 ```c
 #define __NOLIBBASE__
-#include <proto/bcmpcie.h>
+#define PCIE_BASE_NAME pcielibBase
+#include <proto/pcie.h>
 #include <libraries/openpci.h>
 
-struct Library *pcielibBase = OpenLibrary("bcmpcie.library", 1);
+struct Library *pcielibBase = OpenLibrary("pcie.library", 3);
 if (pcielibBase == NULL)
     return ERROR_NO_LIBRARY;
 ```
 
-Optionally verify the BCM2711 implementation with `pci_bus()` **[openpci]**:
+The open fails when the machine has no PCIe bus the library can bring up: no Emu68, no
+host-bridge module for this Pi in `LIBS:` or the Kickstart, or (Pi 4, CM4) no link.  Debug
+builds say which on the serial log.
 
-```c
-if (!(pci_bus() & BCM2711PCIeBus))   /* LVO -30; BCM2711PCIeBus = 0x80 */
-{
-    CloseLibrary(pcielibBase);
-    return ERROR_WRONG_HARDWARE;
-}
-```
+`pci_bus()` **[openpci]** returns non-zero while a bus is up, which after a successful open it
+is.  The value is `EmuPCIeBus` (`<libraries/pcie.h>`), one of openpci.library's bus-type flags;
+it matters only to programs written for that library.  It equals the `BCM2711PCIeBus` that
+2.x returned, so an old test for that flag still passes, on any Pi.
 
 Multiple drivers can call `OpenLibrary()` concurrently — the library reference-counts
 opens and shares a single initialised bus state.
@@ -206,8 +222,8 @@ The full set of tags:
 | `PRM_ConfigArea` | R | Base of config space window |
 | `PRM_PCIMemWindowLow` | R | PCI bus address of low end of memory window |
 | `PRM_PCIMemWindowHigh` | R | PCI bus address of high end of memory window |
-| `PRM_LegacyIOSpace` | R | Always NULL (0) on BCM2711 — IO space is not mapped |
-| `PRM_PCIToHostOffset` | R | Always 0 on BCM2711 — 68K and PCI bus addresses for Fast RAM are identical (1:1) |
+| `PRM_LegacyIOSpace` | R | Always NULL (0) on the Pis — IO space is not mapped |
+| `PRM_PCIToHostOffset` | R | Always 0 on the Pis — 68K and PCI bus addresses for Fast RAM are identical (1:1) |
 | `PRM_BoardOwner` | **R/W** | Task pointer for exclusive ownership (see §6) |
 
 `PRM_MemorySize*` differs from `struct pci_dev.base_size[]`: the tag API returns the
@@ -235,7 +251,7 @@ struct pci_dev {
     ULONG            base_size[6];    /* raw BAR sizing response; flags in low 4 bits */
     ULONG            rom_address, rom_size;
     void            *reserved;
-    UBYTE           *legacy_io;       /* NULL on BCM2711 (IO space unavailable) */
+    UBYTE           *legacy_io;       /* NULL on the Pis (IO space unavailable) */
     struct Node     *owner;           /* set by PRM_BoardOwner */
 };
 ```
@@ -301,7 +317,7 @@ Never call `pci_bus_to_virt()` or any equivalent — the mapping is already done
 ### [openpci v3] — `ObtainPCIRegion()` / `ReleasePCIRegion()`
 
 In the original openpci API these functions map an arbitrary PCI bus address range into
-the CPU address space.  On BCM2711 there is no runtime remapping — MMIO windows are
+the CPU address space.  On the Pis there is no runtime remapping — MMIO windows are
 established once during enumeration.  `ObtainPCIRegion()` resolves a PCI bus address by
 searching the device's MEM BAR windows for one that contains it and returns the
 corresponding 68K virtual pointer.  If the bus address falls outside all mapped MEM BARs,
@@ -338,7 +354,7 @@ pci_write_config_word(PCI_COMMAND, cmd | PCI_COMMAND_MASTER, pd); /* LVO -132 */
 
 The `reg` argument is a `UBYTE`, so the maximum addressable offset is 0xFF.
 
-### [bcmpcie extension] — Extended config space (offsets 0x100+)
+### [pcie extension] — Extended config space (offsets 0x100+)
 
 PCIe extended capabilities live above offset 0x100.  Use the extended functions which
 take a `ULONG` register argument:
@@ -364,12 +380,12 @@ DMA.  Call it before allocating interrupt vectors:
 pci_set_master(pd);   /* LVO -144 */
 ```
 
-### [bcmpcie extension] — Interrupt vectors (preferred API)
+### [pcie extension] — Interrupt vectors (preferred API)
 
 The driver chooses the interrupt type and how many vectors it wants.  `AllocIntVectors()`
 reserves vectors of the **best allowed type in priority order MSI-X → MSI → INTx**, where
 `flags` is any combination of `PCI_IRQ_MSIX`, `PCI_IRQ_MSI`, `PCI_IRQ_INTX` (or
-`PCI_IRQ_ALL_TYPES`) from `<libraries/bcmpcie.h>`, which `proto/bcmpcie.h` includes.  A
+`PCI_IRQ_ALL_TYPES`) from `<libraries/pcie.h>`, which `proto/pcie.h` includes.  A
 type is attempted only when its bit is set, so omitting a bit disables it — e.g. drop
 `PCI_IRQ_MSIX` to forbid MSI-X, or pass `PCI_IRQ_INTX` alone to force the legacy line.  It returns the number of vectors
 actually reserved (≥ `min`), or a negative `PCIE_ERR_*` code on failure (see *Error codes*
@@ -482,7 +498,7 @@ or INTx only — never MSI-X**.  New code should use `AllocIntVectors()`.  Equiv
 
 The `LONG`-returning interrupt and reset calls — `AllocIntVectors`,
 `AddIntVectorServer`, the obsolete `EnableMSI`, and `FLR` (§12) — report a typed
-code from `<libraries/bcmpcie_errors.h>`: `PCIE_OK` (0) on success, or a negative
+code from `<libraries/pcie_errors.h>`: `PCIE_OK` (0) on success, or a negative
 `PCIE_ERR_*` (`_INVAL`, `_BUSY`, `_NODEV`, `_NOTSUPP`, `_NOMEM`, `_IO`).
 `AllocIntVectors` instead returns the positive vector count on success.  Failures
 are always negative, so a `< 0` test (or `< 1` for `AllocIntVectors`) is
@@ -533,7 +549,7 @@ ReleaseDMAMemoryForBoard(pd, dmaBuf, bufSize);                           /* LVO 
 |---|---|---|
 | `MEM_PCI` | 0x1 | On the PCI bus (always implied) |
 | `MEM_NONCACHEABLE` | 0x2 | Memory must not be cached by the 68K side |
-| `MEM_24BITDMA` | 0x4 | Hint: 24-bit DMA address required; no-op on BCM2711 |
+| `MEM_24BITDMA` | 0x4 | Hint: 24-bit DMA address required; no-op on the Pis |
 
 Use `MEM_NONCACHEABLE` for any buffer the device writes into and the CPU reads out of,
 unless your driver performs explicit cache invalidation.
@@ -542,7 +558,7 @@ unless your driver performs explicit cache invalidation.
 
 ## 11. Address Translation
 
-The BCM2711 has two distinct address spaces that require translation:
+A Pi has two distinct address spaces that require translation:
 
 - **BAR windows** — PCIe MMIO windows are assigned high PCI bus addresses.  The ARM MMU
   maps them down into the 32-bit 68K address space.  The library stores both the 68K
@@ -570,7 +586,7 @@ Both functions:
 
 ---
 
-## 12. PCIe Extensions [bcmpcie extension]
+## 12. PCIe Extensions [pcie extension]
 
 These functions are not available through the `openpci.library` shim.
 
@@ -608,27 +624,16 @@ Source files: `xhci.device/src/device.c` (library open), `xhci.device/src/unit.c
 ### Step 1 — Open the library (device.c)
 
 ```c
-/* Try bcmpcie.library first, then openpci.library for compatibility */
-static const char * const libNames[] = { "bcmpcie.library", "openpci.library" };
-static const ULONG libVersions[] = { 1, 0 };
-
-for (int i = 0; i < 2; i++)
-{
-    struct Library *pcielibBase = OpenLibrary(libNames[i], libVersions[i]);
-    if (!pcielibBase)
-        continue;
-
-    UWORD flags = pci_bus();
-    if (flags & BCM2711PCIeBus)
-    {
-        base->pcieBase = pcielibBase;
-        break;
-    }
-
-    CloseLibrary(pcielibBase);
-}
+base->pcieBase = OpenLibrary("pcie.library", 3);
 if (!base->pcieBase)
     return -1;
+
+struct Library *pcielibBase = base->pcieBase;
+if (!pci_bus())               /* non-zero while a bus is up */
+{
+    CloseLibrary(base->pcieBase);
+    return -1;
+}
 ```
 
 ### Step 2 — Discover the device (unit.c)
@@ -699,7 +704,7 @@ if (DEVICE_USE_MSI)  flags |= PCI_IRQ_MSI;
 if (DEVICE_USE_MSIX) flags |= PCI_IRQ_MSIX;
 
 /* Best available of MSI-X -> MSI -> INTx; one vector. */
-LONG nvec = AllocIntVectors(pd, 1, 1, flags);  /* [bcmpcie extension] LVO -342 */
+LONG nvec = AllocIntVectors(pd, 1, 1, flags);  /* [pcie extension] LVO -342 */
 if (nvec < 1)
     return -1;                                  /* pcie_strerror(nvec) gives the reason */
 
@@ -737,7 +742,7 @@ else
 
 ```c
 /* In UnitClose(), last-opener path: */
-RemIntVectorServer(pd, 0, &unit->irq_isr);  /* [bcmpcie extension] LVO -360 */
+RemIntVectorServer(pd, 0, &unit->irq_isr);  /* [pcie extension] LVO -360 */
 FreeIntVectors(pd);                          /* LVO -348 */
 
 SetBoardAttrs(pd, PRM_BoardOwner, 0UL, TAG_DONE);  /* [openpci v3] LVO -216 */
@@ -746,27 +751,34 @@ SetBoardAttrs(pd, PRM_BoardOwner, 0UL, TAG_DONE);  /* [openpci v3] LVO -216 */
 
 ---
 
-## 14. openpci.library Compatibility Shim
+## 14. The Forwarders: openpci.library and bcmpcie.library
 
-`openpci.library` is a thin wrapper that opens `bcmpcie.library` on first use and
-forwards every call via naked Motorola 68K trampolines.  It exposes:
+Both are thin libraries that open `pcie.library` on first use and pass every call on through
+naked Motorola 68K trampolines: a jump to the same LVO, registers untouched.  A `pci_dev`
+pointer means the same through all three, so programs using different names can share the bus.
+
+**`bcmpcie.library`** is the name `pcie.library` had before 3.0.  It forwards every call (LVO
+-30 to -378) and carries the same version, so a driver built against 2.x runs unchanged.  It
+must replace a 2.x `bcmpcie.library` wherever `pcie.library` is installed: the old file is the
+whole driver, and two drivers would set up the same hardware.
+
+**`openpci.library`** offers the API of the Amiga PCI bridgeboards' library.  It exposes:
 
 - All **[openpci]** functions (LVO -30 to -192).
 - All **[openpci v3]** functions (LVO -204 to -252).
 
-It does **not** expose any **[bcmpcie extension]** function (LVO -258 and above).
-In particular, the following are **unavailable** through the shim:
+It does **not** expose any **[pcie extension]** function (LVO -258 and above).
+In particular, the following are **unavailable** through it:
 
 - `FindCapability()`, `FindExtCapability()`, `FLR()`
-- `EnableMSI()`, `DisableMSI()`
+- `AllocIntVectors()` and the other interrupt-vector calls; `EnableMSI()`, `DisableMSI()`
 - `MaskMSI()`, `UnmaskMSI()`, `CheckSetINTxMask()`
 - Extended config space (`ReadExtConfigByte/Word/Long()`, `WriteExtConfigByte/Word/Long()`)
 
-Drivers that need any of these must open `bcmpcie.library` directly.
+Drivers that need any of these must open `pcie.library` directly.
 
-The shim exists for backward compatibility with applications that call
-`OpenLibrary("openpci.library", …)` and expect the classic openpci interface.
-That makes it useful for utilities such as `identify.library` and similar
+It exists for applications that call `OpenLibrary("openpci.library", …)` and expect the classic
+openpci interface.  That makes it useful for utilities such as `identify.library` and similar
 openpci-oriented tools, but it should still be treated as a targeted compatibility
 layer rather than a blanket guarantee for every legacy PCI driver.
 
@@ -776,14 +788,70 @@ layer rather than a blanket guarantee for every legacy PCI driver.
 
 ### Current limitations
 
-- **Fixed BCM2711 / Raspberry Pi 4 target.**  The controller bringup code is specific to
-  the Broadcom STB PCIe IP.  Port to other SoCs would require a new controller backend.
+- **Broadcom bridges only.**  Modules exist for the BCM2711 and the BCM2712.  Another SoC
+  needs a host-bridge module of its own (§16).
+- **One bridge in use.**  The library keeps a list of bridges and numbers their buses one
+  after the other, but no machine so far has two that a module takes.
+- **32-bit addresses.**  A BAR above 4 GiB is refused, and DMA reaches the first 2 GiB of RAM.
 - **Fixed bus topology on Raspberry Pi 4.**  One root port, one PCIe-to-PCIe bridge,
   one endpoint slot.  There is no multi-root or hotplug support.  On the CM4 a PCIe
   switch or downstream bridge board can be attached to the exposed connector, providing
   additional slots; each still enumerates under the same single root port.
-- **No IO space — hardware limitation.**  The BCM2711 PCIe controller has no IO aperture;
+- **No IO space — hardware limitation.**  The Broadcom bridge has no IO aperture;
   IO BARs are left unassigned.
+
+---
+
+## 16. Writing a Host-Bridge Module
+
+This section is for adding a PCIe host bridge, not for writing a device driver.
+
+A module is an AmigaOS library (ROM-able, `RTF_AUTOINIT | RTF_COLDSTART`, priority -41) with
+the seven calls of `sfd/pcihostbridge.sfd`; `<libraries/pcihostbridge.h>` documents them and
+the structure they share.  `pcie.library` is the only caller.
+
+**How it is found.**  At its first open, `pcie.library` walks the device tree for nodes with
+`device_type = "pci"` that are not disabled.  For each string of such a node's `compatible`
+property it drops the vendor prefix and opens `<rest>.hostbridge`: `brcm,bcm2711-pcie` gives
+`bcm2711-pcie.hostbridge`.  The first module whose `HBAttach(node)` returns a bridge has the
+node.  Name your module after the node it drives and return NULL for a node you do not want.
+
+| LVO | Call | What it does |
+|---|---|---|
+| -30 | `HBAttach(node)` | Bring the bridge up (reset, windows, link) and return its `struct PCIHostBridge`, or NULL |
+| -36 | `HBDetach(hb)` | Quiesce, power the port down, free everything |
+| -42 | `HBMapConfig(hb, bus, devfn)` | Pointer to that function's 4 KiB of configuration space, or NULL when it cannot be reached; valid until the next call |
+| -48 | `HBBusReady(hb)` | The library has enumerated the bus and assigned the BARs |
+| -54 | `HBAddIntServer(hb, source, isr)` | Attach an Exec interrupt server to an interrupt source and enable it |
+| -60 | `HBRemIntServer(hb, source, isr)` | Disable the source and detach |
+| -66 | `HBSetIntMask(hb, source, masked)` | Gate a message source; callable from an interrupt server |
+
+`struct PCIHostBridge` describes the bridge as data, filled once in `HBAttach` and read-only
+afterwards: the outbound windows (where device BARs go, with the 68k address of each), the
+inbound windows (the RAM a device may reach), the bus numbers it decodes, and its message
+interrupts: how many slots, and the address and first data value a device must write to raise
+one.  Slot *n* is data value `hb_MsgData + n`.
+
+What stays on which side:
+
+- **The library** does everything that is PCI: enumeration, BARs, the INTx pin swizzle through
+  bridges, the pool of message slots, programming a device's MSI or MSI-X capability, and
+  which server serves which vector.  It reads and writes configuration space itself through
+  the pointer `HBMapConfig` returns, under its semaphore.
+- **The module** does everything that is the bridge: its registers, its device-tree node, the
+  interrupt controller lines behind `PCIHB_INT_PIN(devfn, pin)` and `PCIHB_INT_MSG(slot)`,
+  and delivering a message interrupt to the server bound to its slot (called as an Exec
+  interrupt server with the slot number in D0).
+
+A bridge with standard flat configuration space (ECAM) and firmware that has already set it up
+needs little more than the device-tree reading: `HBMapConfig` is one address calculation.  The
+Broadcom modules are the worked example: `hostbridge/brcmstb/` is the shared bridge code,
+`hostbridge/bcm2711/` and `hostbridge/bcm2712/` what each SoC does its own way, and
+`hostbridge/support/` device-tree helpers any module can link.
+
+Limits of the interface as it stands: a message is one address and a data value per slot, which
+fits a demultiplexer in the bridge or a GICv2m frame but not a GICv3 ITS; the library uses at
+most 32 message slots per bridge; addresses are 32-bit on both sides.
 
 ---
 
@@ -792,12 +860,12 @@ layer rather than a blanket guarantee for every legacy PCI driver.
 Add the following to your driver's `CMakeLists.txt`:
 
 ```cmake
-find_package(Emu68PCIe REQUIRED)
+find_package(Emu68PCIe 3.0 REQUIRED)
 target_link_libraries(my_driver PRIVATE Emu68PCIe::pcie_headers)
 ```
 
 The `pcie_headers` target provides the public header search paths
-(`<libraries/bcmpcie.h>`, `<libraries/openpci.h>`, `<libraries/pcitags.h>`,
+(`<libraries/pcie.h>`, `<libraries/openpci.h>`, `<libraries/pcitags.h>`,
 `<libraries/pci_constants.h>`, `<libraries/pci_ids.h>`, generated proto/clib/inline headers).
 
 The library itself is opened at runtime with `OpenLibrary()` — there is no import

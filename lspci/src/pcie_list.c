@@ -3,11 +3,11 @@
 #ifdef __INTELLISENSE__
 #include <clib/exec_protos.h>
 #include <clib/dos_protos.h>
-#include <clib/bcmpcie_protos.h>
+#include <clib/pcie_protos.h>
 #else
 #include <proto/exec.h>
 #include <proto/dos.h>
-#include <proto/bcmpcie.h>
+#include <proto/pcie.h>
 #endif
 
 #include <exec/types.h>
@@ -26,7 +26,10 @@
 #define PCI_HEADER_TYPE_MULTI 0x80
 #endif
 
-struct Library *BCMPCIEBase;
+/* The library took this name with version 3; before, it was bcmpcie.library */
+#define PCIE_MIN_VERSION 3
+
+struct Library *PCIEBase;
 
 static const char verstag[] __attribute__((used)) = VERSTAG;
 
@@ -652,10 +655,10 @@ int main(void)
         FreeArgs(rda);
     }
 
-    BCMPCIEBase = OpenLibrary((CONST_STRPTR) "bcmpcie.library", 1);
-    if (!BCMPCIEBase)
+    PCIEBase = OpenLibrary((CONST_STRPTR) "pcie.library", PCIE_MIN_VERSION);
+    if (!PCIEBase)
     {
-        Printf((CONST_STRPTR) "Failed to open bcmpcie.library\n");
+        Printf((CONST_STRPTR) "Failed to open pcie.library %ld: see the debug log for the reason\n", (LONG)PCIE_MIN_VERSION);
         return 10;
     }
 
@@ -672,7 +675,7 @@ int main(void)
         dev = FindBoardA(dev, empty_tags);
     }
 
-    CloseLibrary(BCMPCIEBase);
+    CloseLibrary(PCIEBase);
 
     return 0;
 }
