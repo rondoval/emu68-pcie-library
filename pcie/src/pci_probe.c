@@ -123,7 +123,8 @@ fail:
 
 s32 pci_auto_config_devices(struct pci_bus *bus)
 {
-	pciauto_config_init(bus->controller);
+	if (bus->bus_number == bus->controller->bus_number_base)
+		pciauto_config_init(bus->controller);
 	for (struct MinNode *node = bus->devices.mlh_Head; node->mln_Succ; node = node->mln_Succ)
 	{
 		struct pci_device *device = (struct pci_device *)node;

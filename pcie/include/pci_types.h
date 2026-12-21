@@ -128,8 +128,10 @@ struct pci_controller
 {
 	struct ExecBase *sysBase; /* the library's, set before probe */
 	APTR base;				 /* virtual base address of the PCIe RC register block */
-	u32 gen;				 /* PCIe generation to negotiate (1–3 on BCM2711) */
+	u32 gen;				 /* PCIe generation to negotiate (1–3 on BCM2711/BCM2712) */
 	BOOL ssc;				 /* TRUE to enable spread-spectrum clocking on the RC */
+	BOOL bcm2712_mode;			 /* TRUE on Raspberry Pi 5 BCM2712 PCIe1 (/emu68/bcm2712-pcie1) */
+	pci_addr_t bcm2712_bar_bus;	 /* PCIe bus base for Pi 5 outbound MMIO window */
 	CONST_STRPTR compatible; /* device-tree compatible string used to identify this controller */
 	u32 hw_rev;				 /* hardware revision read from the RC revision register */
 
