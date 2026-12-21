@@ -210,7 +210,9 @@ cmake --build build
 cmake --install build
 ```
 
-Debug backend: append `-DEMU68_DEBUG_BACKEND=serial` (default `pistorm` | `serial` | `off`) — selected stack-wide via `emu68-common`. `serial` routes debug to the AmigaOS serial console (`debug.lib`) and is not ROM-able; `off` compiles debug out.
+Debug backend: append `-DEMU68_DEBUG_BACKEND=serial` (default `pistorm` | `serial` | `off`),
+selected stack-wide via `emu68-common`. `serial` routes debug to the serial port through Exec
+`RawPutChar` (the `kprintf` path); `off` compiles debug out. Every backend is ROM-able.
 
 Recommended workflow: install `emu68-common`, `emu68-gic400-library`, and this package into the same prefix.
 

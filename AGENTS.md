@@ -26,6 +26,24 @@
 
 **VL805:** The VIA VL805 USB chip on Pi 4 needs firmware loaded via VideoCore mailbox (`mailbox.resource`) after PCIe link training completes (see `pcie/src/vl805_reset.c`).
 
+**VL805 link power:** the root port advertises no ASPM (`pcie_brcmstb.c`). The VL805 firmware
+enables L0s and L1 on its own end (LnkCtl 0x43) and reports acceptable latencies of 0, the state
+Linux had on the Pi 4 before RPi commit e6c33030b6e1. The link sits in L1 whenever it is idle.
+Measured on a Pi 4 with LnkCtl 0x43, 0x42 and 0x40: no physical, data link or transaction layer
+errors, MMIO reads at about 720 ns, one Recovery per L1 exit, no L0s seen from the root port.
+Leave it as it is; it was not measured under USB traffic.
+
+**AER on a running machine:** the status bits and the Header Log are sticky (`pci_aer.h`). After
+a clear the Header Log keeps its old contents, as the specification allows: read it only while
+the First Error Pointer is valid. The DevSta error bits are not sticky, so they describe this
+boot only.
+
+**Reading registers without a build:** ARexx `IMPORT()` on the Amiga reads them directly. Root
+complex registers at 0xF7500000 (little-endian); a device's configuration space through the
+root complex's data window at +0x8000, after writing `bus << 20 | dev << 15 | fn << 12` to
+EXT_CFG_INDEX (+0x9000). On the Pi 4 the VL805's BAR0 sat at 0xFA000000. ARexx `x2d()` is
+signed 32-bit: compare addresses against decimal constants.
+
 ## Role
 
 - `bcmpcie.library` is a real AmigaOS dynamic library opened by name (`OpenLibrary("bcmpcie.library", 1)`), shared by multiple consumers. It is built ROM-able (no writable `.data`/`.bss`, enforced by the `ASSERT` in the shared module layout script, applied by `emu68_module_layout`).
@@ -45,7 +63,9 @@ are configured at `/work` inside the toolchain container), from the
 ./scripts/docker-build.sh --target emu68-pcie-library
 ```
 
-Debug backend: `EMU68_CONFIGURE_ARGS="-DEMU68_DEBUG_BACKEND=serial" ./scripts/docker-build.sh` (default `pistorm` | `serial` | `off`). Selected stack-wide via `emu68-common`; `serial` links `debug.lib` and is not ROM-able.
+Debug backend: `EMU68_CONFIGURE_ARGS="-DEMU68_DEBUG_BACKEND=serial" ./scripts/docker-build.sh`
+(default `pistorm` | `serial` | `off`). Selected stack-wide via `emu68-common`; `serial` prints
+through Exec `RawPutChar`, and every backend is ROM-able.
 
 SFD headers are generated at build time by emu68-common's `emu68_sfd_headers()` (`Emu68CommonSfd.cmake`; target `pcie_library_sfd_headers`) from `sfd/bcmpcie.sfd` into `build/bcmpcie.library/generated/include`.
 
