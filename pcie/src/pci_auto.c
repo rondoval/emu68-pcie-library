@@ -449,6 +449,16 @@ static void pciauto_exp_fixup_link(struct pci_device *dev, u32 pcie_off)
 	if ((exp_lnkcap & PCI_EXP_LNKCAP_SLS) <= PCI_EXP_LNKCAP_SLS_2_5GB)
 		return;
 
+	/*
+	 * A port that does not report Data Link Layer Link Active (the bit is
+	 * optional; the Broadcom root ports lack it) always reads it as 0, so
+	 * the test below cannot tell a failed link from a working one there and
+	 * pciauto_exp_link_stable() would wait out its whole 200 ms.  Linux
+	 * (pcie_failed_link_retrain) leaves such ports alone too.
+	 */
+	if ((exp_lnkcap & PCI_EXP_LNKCAP_DLLLARC) == 0)
+		return;
+
 	pci_read_config16(dev, pcie_off + PCI_EXP_LNKSTA, &exp_lnksta);
 	if ((exp_lnksta & (PCI_EXP_LNKSTA_LBMS | PCI_EXP_LNKSTA_DLLLA)) != PCI_EXP_LNKSTA_LBMS)
 		return;

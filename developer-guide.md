@@ -224,7 +224,7 @@ The full set of tags:
 | `PRM_PCIMemWindowHigh` | R | PCI bus address of high end of memory window |
 | `PRM_LegacyIOSpace` | R | Always NULL (0) on the Pis — IO space is not mapped |
 | `PRM_PCIToHostOffset` | R | Always 0 on the Pis — 68K and PCI bus addresses for Fast RAM are identical (1:1) |
-| `PRM_BoardOwner` | **R/W** | Task pointer for exclusive ownership (see §6) |
+| `PRM_BoardOwner` | **R/W** | `struct Node *` of the driver that owns the device (see §6) |
 
 `PRM_MemorySize*` differs from `struct pci_dev.base_size[]`: the tag API returns the
 already-decoded BAR size, while `base_size[]` preserves the raw sizing response and
@@ -272,17 +272,20 @@ ULONG size  = raw ? (~raw + 1) : 0; /* only valid for 32-bit non-prefetchable ME
 
 ## 6. Exclusive Device Ownership
 
-`PRM_BoardOwner` **[openpci v3]** is an advisory per-device ownership marker — a Task
-pointer stored in the `pci_dev`.  The library enforces exclusivity only on
+`PRM_BoardOwner` **[openpci v3]** is an advisory per-device ownership marker — a
+`struct Node *` stored in the `pci_dev`.  Pass a Node that stays valid for as long as you
+hold the device and whose `ln_Name` names the driver: your device or library base is the
+natural choice (`lspci` prints that name).  Do not pass `FindTask(NULL)`: the task that
+opens a device first may exit while the driver stays loaded.  The library enforces exclusivity only on
 `SetBoardAttrsA(PRM_BoardOwner, …)` itself: a non-NULL `owner` cannot be overwritten by
 a second caller.  No other library call checks the owner field; callers must cooperate.
 
 ### Claiming
 
 ```c
-if (!SetBoardAttrs(pd, PRM_BoardOwner, (ULONG)FindTask(NULL), TAG_DONE))
+if (!SetBoardAttrs(pd, PRM_BoardOwner, (ULONG)&base->device.dd_Library.lib_Node, TAG_DONE))
 {
-    /* Device already owned by another task */
+    /* Device already owned by another driver */
     return IOERR_UNITBUSY;
 }
 ```
@@ -664,7 +667,7 @@ ULONG mcuFw     = pci_read_config_long(0x50, pd);
 ### Step 4 — Claim exclusive ownership (unit.c)
 
 ```c
-if (!SetBoardAttrs(pd, PRM_BoardOwner, (ULONG)FindTask(NULL), TAG_DONE))
+if (!SetBoardAttrs(pd, PRM_BoardOwner, (ULONG)&base->device.dd_Library.lib_Node, TAG_DONE))
 {                                      /* [openpci v3] LVO -216 */
     Kprintf("[xhci] device already owned\n");
     return ERR_BAD_PARAMETERS;

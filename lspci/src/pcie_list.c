@@ -100,7 +100,7 @@ static void print_device(struct pci_dev *dev)
            (ULONG)((dev->devclass >> 8) & 0xff),
            (ULONG)(dev->devclass & 0xff));
     if (owner_ptr != 0) {
-        CONST_STRPTR owner_name = (CONST_STRPTR)((struct Task *)owner_ptr)->tc_Node.ln_Name;
+        CONST_STRPTR owner_name = (CONST_STRPTR)((struct Node *)owner_ptr)->ln_Name;
         Printf((CONST_STRPTR) "  Owner: %s\n", (ULONG)owner_name);
     }
     list_bars(dev);
@@ -614,7 +614,7 @@ static void print_device_machine(struct pci_dev *dev)
     };
     GetBoardAttrsA(dev, tags);
     CONST_STRPTR owner_name = owner_ptr ?
-        (CONST_STRPTR)((struct Task *)owner_ptr)->tc_Node.ln_Name :
+        (CONST_STRPTR)((struct Node *)owner_ptr)->ln_Name :
         (CONST_STRPTR)"-";
     Printf((CONST_STRPTR) "%ld:%02lx.%lx vendor=%04lx device=%04lx class=%02lx:%02lx:%02lx owner=%s",
            bus_num,

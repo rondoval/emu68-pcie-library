@@ -10,11 +10,17 @@ Changes since v2.8, when the library was called `bcmpcie.library`.
   `bcm2711-pcie.hostbridge` for the Pi 4, Pi 400 and CM4, `bcm2712-pcie.hostbridge` for the
   Pi 5. All go to `LIBS:`; the library loads the module that fits the machine.
 - **`bcmpcie.library` stays, as a forwarder to `pcie.library`,** so drivers built for 2.x keep
-  working. A 2.x `bcmpcie.library` must not stay installed next to `pcie.library`: the two would
-  both set up the PCIe port. The emu68-driver-stack Installer replaces it.
+  working. The emu68-driver-stack Installer puts it in place of the 2.x one.
+- **Remove every 2.x `bcmpcie.library`, or replace it with the forwarder.** A 2.x one sets the
+  PCIe port up a second time the moment any old program opens it (an `lspci` from 2.x is enough),
+  and every device behind the port stops working until the next reset. If the system was booted
+  from an NVMe drive, that takes the system disk away.
 - **A custom Kickstart needs `pcie.library` and the Pi's module** (`bcm2711-pcie.hostbridge` on a
   CM4 or Pi 4) in place of `bcmpcie.library`. The forwarder is not needed in the ROM when the
-  drivers in it are 3.0 ones.
+  drivers in it are 3.0 ones. **Update the disk before the first boot with such a Kickstart:**
+  with no `bcmpcie.library` in the ROM, AmigaOS loads the one in `LIBS:` when an old program asks
+  for it, so a 2.x file left there does the damage described above. Replace `LIBS:bcmpcie.library`,
+  `LIBS:openpci.library` and `C:lspci` with the 3.0 files.
 
 ---
 
@@ -42,6 +48,10 @@ Against the `bcmpcie.library` 2.6 that came with the Pi 5 beta of Emu68:
 
 On all machines:
 
+- **`lspci` shows the name of the driver that uses a device** (`nvme.device`, `xhci.device`).
+  For an NVMe drive it could print random characters. This needs the 3.0 `lspci` and the drivers
+  of this release.
+- **The library starts about 0.2 s sooner on a Pi 5.**
 - **Closing the library for the last time frees all its memory.** A little was lost each time,
   for example each time `lspci` ran with no driver loaded.
 - **Without `gic400.library` the bus still comes up on a Pi 4 or CM4,** with no interrupts for
