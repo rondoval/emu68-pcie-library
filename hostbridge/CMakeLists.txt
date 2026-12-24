@@ -10,7 +10,7 @@ if(EMU68_BUILD_STAMP)   # local-build marker from the stack's build.sh; empty in
     string(APPEND CURRENT_DATE " ${EMU68_BUILD_STAMP}")
 endif()
 
-find_package(Emu68Common 2.5 CONFIG REQUIRED)
+find_package(Emu68Common 3.0 CONFIG REQUIRED)
 find_package(GIC400 1.3 CONFIG REQUIRED)
 
 # CPU/FPU/frame-pointer flags come from the stack toolchain; see bcmpcie.library.
