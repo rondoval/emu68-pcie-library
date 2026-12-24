@@ -211,7 +211,7 @@ static void bcm2711_bus_ready(struct brcm_pcie *pcie)
 		return;
 	}
 
-	delay_us(VL805_FIRMWARE_SETTLE_US);
+	delay_us(pcie->timer, VL805_FIRMWARE_SETTLE_US);
 }
 
 const struct brcm_pcie_cfg brcm_pcie_soc = {

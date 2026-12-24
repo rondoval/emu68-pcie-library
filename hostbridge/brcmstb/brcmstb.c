@@ -18,10 +18,12 @@
 
 #ifdef __INTELLISENSE__
 #include <clib/exec_protos.h>
+#include <clib/devicetree_protos.h>
 #else
 #define __NOLIBBASE__
 #define EXEC_BASE_NAME SysBase /* a local in every function, from its context's sysBase */
 #include <proto/exec.h>
+#include <proto/devicetree.h>
 #endif
 
 #include <exec/memory.h>
@@ -30,6 +32,7 @@
 #include <brcmstb.h>
 #include <bits.h>
 #include <debug.h>
+#include <devtree.h>
 #include <errors.h>
 #include <iomem.h>
 #include <timing.h>
@@ -112,7 +115,7 @@ s32 brcm_pcie_mdio_read(struct brcm_pcie *pcie, u32 port, u32 regad, u32 *val)
 	mmio_write32(brcm_pcie_mdio_form_pkt(port, regad, MDIO_CMD_READ), brcm_reg(pcie, PCIE_RC_DL_MDIO_ADDR));
 	mmio_read32(brcm_reg(pcie, PCIE_RC_DL_MDIO_ADDR));
 
-	u32 data = mmio_poll_timeout(brcm_reg(pcie, PCIE_RC_DL_MDIO_RD_DATA), MDIO_DATA_DONE_MASK, MDIO_DATA_DONE_MASK,
+	u32 data = mmio_poll_timeout(pcie->timer, brcm_reg(pcie, PCIE_RC_DL_MDIO_RD_DATA), MDIO_DATA_DONE_MASK, MDIO_DATA_DONE_MASK,
 								 MDIO_TIMEOUT_US);
 	*val = data & MDIO_DATA_MASK;
 
@@ -126,7 +129,7 @@ s32 brcm_pcie_mdio_write(struct brcm_pcie *pcie, u32 port, u32 regad, u16 wrdata
 	mmio_write32(MDIO_DATA_DONE_MASK | wrdata, brcm_reg(pcie, PCIE_RC_DL_MDIO_WR_DATA));
 
 	/* DATA_DONE is written as 1 and reads 0 once the PHY took the value */
-	u32 data = mmio_poll_timeout(brcm_reg(pcie, PCIE_RC_DL_MDIO_WR_DATA), MDIO_DATA_DONE_MASK, 0, MDIO_TIMEOUT_US);
+	u32 data = mmio_poll_timeout(pcie->timer, brcm_reg(pcie, PCIE_RC_DL_MDIO_WR_DATA), MDIO_DATA_DONE_MASK, 0, MDIO_TIMEOUT_US);
 
 	return (data & MDIO_DATA_DONE_MASK) ? -ETIMEDOUT : 0;
 }
@@ -152,7 +155,7 @@ static void brcm_pcie_reset(struct brcm_pcie *pcie)
 	if (!perst_in_bridge)
 		brcm_pcie_soc.perst(pcie, TRUE);
 
-	delay_us(BRCM_RESET_SETTLE_US); /* so that the reset does not look like a glitch */
+	delay_us(pcie->timer, BRCM_RESET_SETTLE_US); /* so that the reset does not look like a glitch */
 
 	brcm_pcie_soc.bridge_reset(pcie, FALSE);
 	if (perst_in_bridge)
@@ -166,7 +169,7 @@ static void brcm_pcie_reset(struct brcm_pcie *pcie)
 static void brcm_pcie_serdes_on(struct brcm_pcie *pcie)
 {
 	mmio_clear32(brcm_reg(pcie, brcm_pcie_soc.hard_debug), PCIE_HARD_DEBUG_SERDES_IDDQ_MASK);
-	delay_us(BRCM_RESET_SETTLE_US); /* until it is stable */
+	delay_us(pcie->timer, BRCM_RESET_SETTLE_US); /* until it is stable */
 }
 
 /*
@@ -310,10 +313,10 @@ static BOOL brcm_pcie_start_link(struct brcm_pcie *pcie)
 		brcm_pcie_set_gen(pcie, pcie->gen);
 
 	brcm_pcie_soc.perst(pcie, FALSE);
-	delay_ms(BRCM_PERST_TO_LINK_MS);
+	delay_ms(pcie->timer, BRCM_PERST_TO_LINK_MS);
 
 	for (u32 waited = 0; waited < BRCM_LINK_WAIT_MS && !brcm_pcie_link_up(pcie); waited += BRCM_LINK_POLL_MS)
-		delay_ms(BRCM_LINK_POLL_MS);
+		delay_ms(pcie->timer, BRCM_LINK_POLL_MS);
 
 	return brcm_pcie_link_up(pcie);
 }
@@ -340,7 +343,7 @@ static s32 brcm_pcie_set_ssc(struct brcm_pcie *pcie)
 	if (ret < 0)
 		return ret;
 
-	delay_ms(1);
+	delay_ms(pcie->timer, 1);
 	ret = brcm_pcie_mdio_read(pcie, MDIO_PORT0, SSC_STATUS_OFFSET, &tmp);
 	if (ret < 0)
 		return ret;
@@ -406,7 +409,7 @@ static void brcm_pcie_enter_l23(struct brcm_pcie *pcie)
 	{
 		if (mmio_read32(brcm_reg(pcie, PCIE_MISC_PCIE_STATUS)) & STATUS_PCIE_LINK_IN_L23_MASK)
 			break;
-		delay_ms(BRCM_L23_POLL_MS);
+		delay_ms(pcie->timer, BRCM_L23_POLL_MS);
 	}
 
 	mmio_clear32(brcm_reg(pcie, PCIE_MISC_PCIE_CTRL), PCIE_CTRL_L23_REQUEST_MASK);
@@ -437,11 +440,19 @@ struct brcm_pcie *brcm_pcie_attach(struct ExecBase *SysBase, APTR node)
 	if (DeviceTreeBase == NULL)
 		return NULL;
 
+	struct system_timer *timer = DT_GetSystemTimer(DeviceTreeBase);
+	if (timer == NULL)
+	{
+		Kprintf("[pcie] %s: no system timer to wait with\n", DT_GetKeyName(node));
+		return NULL;
+	}
+
 	struct brcm_pcie *pcie = AllocMem(sizeof(*pcie), MEMF_CLEAR | MEMF_PUBLIC);
 	if (pcie == NULL)
 		return NULL;
 
 	pcie->sysBase = SysBase;
+	pcie->timer = timer;
 	pcie->hb.hb_StructSize = sizeof(pcie->hb);
 	pcie->hb.hb_FirstBus = 0;
 	pcie->hb.hb_LastBus = 255;

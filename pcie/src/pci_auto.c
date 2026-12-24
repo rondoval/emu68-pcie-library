@@ -328,6 +328,7 @@ static void pciauto_setup_device(struct pci_device *dev,
  */
 static BOOL pciauto_exp_link_stable(struct pci_device *dev, u32 pcie_off)
 {
+	const struct system_timer *timer = pci_get_controller(dev->bus)->timer;
 	u32 loops = 0, trcount = 0, ntrcount = 0, flips = 0;
 #ifndef DEBUG
 	(void)trcount; /* only referenced by debug logging below */
@@ -340,7 +341,7 @@ static BOOL pciauto_exp_link_stable(struct pci_device *dev, u32 pcie_off)
 	pci_read_config16(dev, pcie_off + PCI_EXP_LNKSTA, &exp_lnksta);
 	BOOL plnktr = !!(exp_lnksta & PCI_EXP_LNKSTA_LT);
 
-	end = get_time() + 200000;
+	end = get_time(timer) + 200000;
 	do
 	{
 		pci_read_config16(dev, pcie_off + PCI_EXP_LNKSTA,
@@ -361,7 +362,7 @@ static BOOL pciauto_exp_link_stable(struct pci_device *dev, u32 pcie_off)
 		loops++;
 
 		plnktr = lnktr;
-	} while (!dllla && get_time() < end);
+	} while (!dllla && get_time(timer) < end);
 
 #ifdef DEBUG
 	pci_dev_t bdf = pci_get_bdf(dev);

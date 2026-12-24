@@ -292,6 +292,7 @@ static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct 
     }
 
     ctrl->sysBase = SysBase;
+    ctrl->timer = base->timer;
     ctrl->host = host;
     ctrl->hb = hb;
     ctrl->msi_slots = hb->hb_MsgSlots < MSI_MAX_VECTORS ? hb->hb_MsgSlots : MSI_MAX_VECTORS;
@@ -432,6 +433,13 @@ static s32 pcie_hw_init(struct PCIELibBase *base)
     if (DeviceTreeBase == NULL)
     {
         Kprintf("[pcie] %s: devicetree.resource unavailable (not running on Emu68)\n", __func__);
+        return -1;
+    }
+
+    base->timer = DT_GetSystemTimer(DeviceTreeBase);
+    if (base->timer == NULL)
+    {
+        Kprintf("[pcie] %s: no system timer\n", __func__);
         return -1;
     }
 

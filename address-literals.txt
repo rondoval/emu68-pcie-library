@@ -1,0 +1,20 @@
+# Numbers from 0x80000000 on that are no peripheral's address: <file> <value> <reason>.
+# Read by emu68-common/scripts/address-literal-check.py, which the stack's build runs.
+
+hostbridge/brcmstb/brcmstb_regs.h 0xFFF00000               a field of a register
+hostbridge/brcmstb/brcmstb_regs.h 0x80000000               a bit of a register
+hostbridge/brcmstb/brcmstb_regs.h 0xFFFFFFFC               where devices send their MSIs: an address on the PCI bus, not the 68k's
+hostbridge/brcmstb/bcm2711.h 0xF8000000                    a field of a register
+hostbridge/brcmstb/bcm2711.h 0xFFF00000                    a field of a register
+hostbridge/brcmstb/bcm2711.h 0xFFE06540                    a register's value: which MSI data the bridge takes
+hostbridge/bcm2711/bcm2711.c 0x80000000                    the end of the inbound window, and the mailbox's answer for success
+hostbridge/bcm2712/bcm2712.c 0x80000000                    the size of the inbound window
+hostbridge/bcm2712/bcm2712_regs.h 0xFFFFF000               a field of a register
+pcie/src/pci_auto.c 0xFFF00000                             a mask: whole MiB
+pcie/src/pci_auto.c 0xFFFF0000                             a mask: the high half
+pcie/src/pci_auto.c 0xFFFFFFFE                             what a ROM BAR is sized with
+pcie/src/pci_auto.c 0x100000000                            4 GiB, a limit
+pcie.library/include/libraries/pci_constants.h 0xFF000000  a field of a PCI register
+pcie.library/include/libraries/pci_constants.h 0xFFFFFFF8  a field of a PCI register
+pcie.library/include/libraries/pci_constants.h 0xFFFFFFFC  a field of a PCI register
+pcie.library/include/libraries/pci_constants.h 0xFFF80000  a field of a PCI register

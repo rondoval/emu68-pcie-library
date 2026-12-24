@@ -296,7 +296,7 @@ static void bcm2712_bridge_reset(struct brcm_pcie *pcie, BOOL assert)
 
 	mmio_write32(pcie->soc.bridge_reset_bit, (void *)(pcie->soc.bridge_reset + (assert ? SW_INIT_SET : SW_INIT_CLEAR)));
 	if (!assert)
-		delay_us(BRCM_RESET_SETTLE_US); /* the block works some 14 us after release; Linux waits as long as this */
+		delay_us(pcie->timer, BRCM_RESET_SETTLE_US); /* the block works some 14 us after release; Linux waits as long as this */
 }
 
 /* PERST# is a bit of the bridge's own PCIE_CTRL here, and low is asserted. */
@@ -326,8 +326,8 @@ static s32 bcm2712_power_on(struct brcm_pcie *pcie)
 		return 0;
 
 	mmio_set32((void *)(rescal + BRCM_RESCAL_START), BRCM_RESCAL_START_BIT);
-	delay_us(BRCM_RESCAL_RUN_US); /* the "done" bit of an earlier run may still read as set */
-	u32 status = mmio_poll_timeout((void *)(rescal + BRCM_RESCAL_STATUS), BRCM_RESCAL_STATUS_BIT, BRCM_RESCAL_STATUS_BIT,
+	delay_us(pcie->timer, BRCM_RESCAL_RUN_US); /* the "done" bit of an earlier run may still read as set */
+	u32 status = mmio_poll_timeout(pcie->timer, (void *)(rescal + BRCM_RESCAL_STATUS), BRCM_RESCAL_STATUS_BIT, BRCM_RESCAL_STATUS_BIT,
 								   BRCM_RESCAL_TIMEOUT_US);
 	mmio_clear32((void *)(rescal + BRCM_RESCAL_START), BRCM_RESCAL_START_BIT);
 
@@ -367,7 +367,7 @@ static s32 bcm2712_setup_pll(struct brcm_pcie *pcie)
 		return ret;
 	}
 
-	delay_us(PLL_SETTLE_US);
+	delay_us(pcie->timer, PLL_SETTLE_US);
 
 	/* The power-management clock runs from the same reference: tell the port
 	 * its period, which times the link's low-power transitions */
@@ -555,9 +555,9 @@ static BOOL bcm2712_slot_power_cycle(struct brcm_pcie *pcie)
 
 	Kprintf("[pcie] %s: no link, switching the slot's power off and on\n", pcie->hb.hb_Name);
 	mmio_write32(PI5_SLOT_PWR_EN, (void *)(rio + RP1_REG_CLR + RP1_RIO_OUT));
-	delay_ms(SLOT_POWER_OFF_MS);
+	delay_ms(pcie->timer, SLOT_POWER_OFF_MS);
 	mmio_write32(PI5_SLOT_PWR_EN, (void *)(rio + RP1_REG_SET + RP1_RIO_OUT));
-	delay_ms(SLOT_POWER_ON_MS);
+	delay_ms(pcie->timer, SLOT_POWER_ON_MS);
 	return TRUE;
 }
 

@@ -133,6 +133,7 @@ struct pci_controller
 {
 	struct MinNode node;		 /* linkage in the library's list of controllers */
 	struct ExecBase *sysBase;	 /* the library's */
+	struct system_timer *timer;	 /* the library's: what every wait reads (timing.h) */
 	struct Library *host;		 /* the host bridge module, open from attach to detach */
 	struct PCIHostBridge *hb;	 /* the module's description of the bridge; read-only here */
 

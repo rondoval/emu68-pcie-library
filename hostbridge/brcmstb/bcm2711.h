@@ -11,34 +11,6 @@
 
 #include <bits.h>
 
-#define BCM2711_SOC_REGISTERS              0xfc000000
-#define BCM2711_SOC_REGISTER_LENGTH        0x02000000
-
-#define BCM2711_ARM_LOCAL_REGISTERS        0xfe000000
-#define BCM2711_ARM_LOCAL_REGISTER_LENGTH  0x02000000
-
-/* arm local addresses */
-#define BCM2711_ARMC_OFFSET                0x0000b000
-#define BCM2711_ARMC_BASE_ADDRESS          (BCM2711_ARM_LOCAL_REGISTERS + BCM2711_ARMC_OFFSET)
-#define BCM2711_ARMC_LENGTH                0x00000400
-
-#define BCM2711_ARM_LOCAL_OFFSET           0x01800000
-#define BCM2711_ARM_LOCAL_BASE_ADDRESS     (BCM2711_ARM_LOCAL_REGISTERS + BCM2711_ARM_LOCAL_OFFSET)
-#define BCM2711_ARM_LOCAL_LENGTH           0x00000080
-
-#define BCM2711_GIC400_OFFSET              0x01840000
-#define BCM2711_GIC400_BASE_ADDRESS        (BCM2711_ARM_LOCAL_REGISTERS + BCM2711_GIC400_OFFSET)
-#define BCM2711_GIC400_LENGTH              0x00008000
-
-/* Generic PCI addresses */
-#define PCIE_TOP_OF_MEM_WIN                0xf8000000
-#define PCIE_CPU_MMIO_WINDOW               0x600000000
-#define PCIE_BRIDGE_MMIO_LEN               0x3ffffff
-
-/* PCI root bridge control registers location */
-#define PCIE_REG_BASE                      0xfd500000
-#define PCIE_REG_LIMIT                     0x9310
-
 /* PCI root bridge control registers */
 #define BRCM_PCIE_CAP_REGS                        0x00ac
 #define PCIE_RC_CFG_VENDOR_VENDOR_SPECIFIC_REG1   0x0188
@@ -152,13 +124,5 @@
 #define BURST_SIZE_128          0
 #define BURST_SIZE_256          1
 #define BURST_SIZE_512          2
-
-#define BCM2711_THERM_SENSOR_OFFSET           0x015d2200
-#define BCM2711_THERM_SENSOR_BASE_ADDRESS     (BCM2711_SOC_REGISTERS + BCM2711_THERM_SENSOR_OFFSET)
-#define BCM2711_THERM_SENSOR_LENGTH           0x00000008
-
-#define BCM2711_GENET_BASE_OFFSET             0x01580000
-#define BCM2711_GENET_BASE_ADDRESS            (BCM2711_SOC_REGISTERS + BCM2711_GENET_BASE_OFFSET)
-#define BCM2711_GENET_LENGTH                  0x10000
 
 #endif /* BCM2711_H__ */
