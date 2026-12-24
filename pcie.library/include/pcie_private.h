@@ -23,6 +23,7 @@
 #include <utility/tagitem.h>
 #include <types.h>
 #include <debug.h>
+#include <timing.h>
 #include <dma_mem.h>
 #include <libraries/openpci.h>
 #include <libraries/pcitags.h>
@@ -81,7 +82,7 @@ struct PCIELibBase {
     struct Library          libNode;
     ULONG                   segList;
     struct ExecBase        *sysBase;        /* from LibInit's a6; the controller copies it */
-    struct system_timer    *timer;          /* from the device tree at the first open; the controller copies it */
+    struct clock            clock;          /* from the device tree at the first open; the controller copies it */
 
     struct SignalSemaphore  semaphore;      /* protects all mutable state */
 

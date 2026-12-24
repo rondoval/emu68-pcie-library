@@ -121,7 +121,7 @@ s32 pci_flr(struct pci_device *dev)
 						   PCI_EXP_DEVCTL_BCR_FLR);
 
 	/* wait 100ms, per PCI spec */
-	delay_ms(pci_get_controller(dev->bus)->timer, 100);
+	delay_ms(&pci_get_controller(dev->bus)->clock, 100);
 
 	return 0;
 }

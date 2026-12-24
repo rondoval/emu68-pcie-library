@@ -15,6 +15,7 @@
 #include <pci_io.h>
 #include <pci_aer.h>
 #include <minlist.h>
+#include <errors.h>
 #include <timing.h>
 #include <debug.h>
 
@@ -292,7 +293,7 @@ static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct 
     }
 
     ctrl->sysBase = SysBase;
-    ctrl->timer = base->timer;
+    ctrl->clock = base->clock;
     ctrl->host = host;
     ctrl->hb = hb;
     ctrl->msi_slots = hb->hb_MsgSlots < MSI_MAX_VECTORS ? hb->hb_MsgSlots : MSI_MAX_VECTORS;
@@ -436,10 +437,9 @@ static s32 pcie_hw_init(struct PCIELibBase *base)
         return -1;
     }
 
-    base->timer = DT_GetSystemTimer(DeviceTreeBase);
-    if (base->timer == NULL)
+    if (!DT_GetClock(DeviceTreeBase, &base->clock))
     {
-        Kprintf("[pcie] %s: no system timer\n", __func__);
+        Kprintf("[pcie] %s: no clock in the device tree\n", __func__);
         return -1;
     }
 

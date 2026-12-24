@@ -20,11 +20,11 @@
 #include <exec/interrupts.h>
 #include <libraries/pcihostbridge.h>
 #include <types.h>
+#include <timing.h>
 #include <brcmstb_regs.h>
 #include <brcm_soc.h> /* struct brcm_soc: the SoC file's own state, from the module's directory */
 
 struct brcm_pcie;
-struct system_timer;
 
 /* brcm_pcie_cfg.quirks */
 #define BRCM_QUIRK_NO_SSC BIT(0)		  /* the PHY cannot do spread-spectrum clocking */
@@ -83,7 +83,7 @@ struct brcm_pcie
 {
 	struct PCIHostBridge hb;
 	struct ExecBase *sysBase;
-	struct system_timer *timer; /* timing.h: what every wait here reads */
+	struct clock clock; /* timing.h: what every wait here reads */
 
 	/* From the device tree */
 	u8 *reg_base;	   /* the bridge's registers, as the 68k reaches them */
