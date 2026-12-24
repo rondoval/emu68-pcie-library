@@ -362,7 +362,7 @@ static BOOL pciauto_exp_link_stable(struct pci_device *dev, u32 pcie_off)
 		loops++;
 
 		plnktr = lnktr;
-	} while (!dllla && get_time(clock) < end);
+	} while (!dllla && !time_deadline_passed(get_time(clock), end));
 
 #ifdef DEBUG
 	pci_dev_t bdf = pci_get_bdf(dev);
