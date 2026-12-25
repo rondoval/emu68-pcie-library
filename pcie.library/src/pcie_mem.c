@@ -22,8 +22,8 @@
 /* -----------------------------------------------------------------------
  * DMA memory allocation — region-restricted, cache-line-aligned pool.
  *
- * base->dmaPool is backed by Emu68 (Pi-DRAM) RAM only, so every allocation is
- * reachable by the PCIe DMA engine regardless of which device will use it.
+ * base->dmaPool is backed by the Emu68 (Pi-DRAM) RAM that every bridge's window
+ * covers (pcie_limit_dma_pool()), so any device reaches every allocation.
  * The caller is responsible for freeing buffers via ReleaseDMAMemoryForBoard.
  * ----------------------------------------------------------------------- */
 

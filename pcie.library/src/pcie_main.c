@@ -281,6 +281,46 @@ static s32 pcie_ctrl_build_regions(struct pci_controller *ctrl)
     return 0;
 }
 
+#define DMA_WINDOW_END_MAX 0xFFFFFFFFu /* the end of a window that reaches 4 GiB */
+
+/**
+ * pcie_ctrl_dma_window() - Tell which RAM the devices behind a controller reach.
+ * @ctrl: the controller, with its regions built.
+ * @window: filled in.
+ *
+ * Of several inbound windows it is the first, the one dma_offset comes from.
+ * What only another one covers is reported as out of reach, which costs a
+ * driver a copy and nothing else.
+ */
+void pcie_ctrl_dma_window(const struct pci_controller *ctrl, struct dt_dma_window *window)
+{
+    const struct PCIWindow *inbound = ctrl->hb->hb_Inbound;
+    const u32 start = (u32)inbound->pw_Virtual;
+    const u64 size = pcie_window_u64(inbound->pw_Size);
+
+    window->start = start;
+    window->end = size > DMA_WINDOW_END_MAX - start ? DMA_WINDOW_END_MAX : start + (u32)size;
+    window->offset = ctrl->dma_offset;
+}
+
+/**
+ * pcie_limit_dma_pool() - Keep in the library's DMA pool only RAM that every device reaches.
+ * @base: the library, with its controllers attached and nothing allocated from the pool.
+ *
+ * The pool is one for all bridges.  Without any such RAM the DMA memory calls give NULL.
+ */
+static void pcie_limit_dma_pool(struct PCIELibBase *base)
+{
+    for (struct MinNode *node = base->controllers.mlh_Head; node->mln_Succ; node = node->mln_Succ)
+    {
+        struct dt_dma_window window;
+
+        pcie_ctrl_dma_window((struct pci_controller *)node, &window);
+        if (!dma_mem_limit(&base->dma_ctx, &window, DMA_BUS_64BIT))
+            Kprintf("[pcie] %s: no RAM that all devices reach\n", __func__);
+    }
+}
+
 /*
  * Detach a controller's bridge and free the controller.  Safe on one that
  * pcie_ctrl_create() only half built.
@@ -507,6 +547,8 @@ static s32 pcie_hw_init(struct PCIELibBase *base)
         Kprintf("[pcie] %s: no PCI host bridge came up; is this machine's .hostbridge module installed?\n", __func__);
         goto err;
     }
+
+    pcie_limit_dma_pool(base);
 
     struct pci_dev *tail = NULL;
     for (struct MinNode *node = base->controllers.mlh_Head; node->mln_Succ; node = node->mln_Succ)

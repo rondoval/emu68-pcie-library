@@ -97,7 +97,7 @@ struct PCIELibBase {
     struct pci_dev         *devListHead;   /* first pci_dev, or NULL */
 
     BOOL                    ctrlReady;     /* TRUE while at least one host bridge is up */
-    struct dma_mem_ctx      dma_ctx;       /* Emu68 (DMA-reachable) RAM regions; backs dmaPool */
+    struct dma_mem_ctx      dma_ctx;       /* the Emu68 RAM every device reaches; backs dmaPool */
     struct dma_pool        *dmaPool;       /* region-restricted DMA pool (Emu68 RAM) for DMA buffers */
 };
 
@@ -106,6 +106,10 @@ static inline struct pci_device *pcie_dev_from_openpci(const struct pci_dev *dev
 {
     return (struct pci_device *)dev->reserved;
 }
+
+/* pcie_main.c: the RAM the devices behind @ctrl reach, for PRM_DMAWindow */
+struct dt_dma_window;
+void pcie_ctrl_dma_window(const struct pci_controller *ctrl, struct dt_dma_window *window);
 
 /* Forward declaration for Hook pointer parameters (utility/hooks.h not required). */
 struct Hook;

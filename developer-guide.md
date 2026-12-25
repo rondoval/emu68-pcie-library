@@ -225,6 +225,7 @@ The full set of tags:
 | `PRM_LegacyIOSpace` | R | Always NULL (0) on the Pis — IO space is not mapped |
 | `PRM_PCIToHostOffset` | R | What to add to a PCI address in the memory window (`PRM_PCIMemWindowLow` to `High`, where the BARs are) to get its 68K address; 0 without such a window. Not for DMA |
 | `PRM_DMAOffset` | R | **[pcie extension]** What to add to the 68K address of a byte of RAM to get the address the device uses for it. **64 bits:** `ti_Data` points to 8 bytes (see §10). In `<libraries/pcie.h>` |
+| `PRM_DMAWindow` | R | **[pcie extension]** Which RAM the device reaches. `ti_Data` points to two `ULONG`s: the first 68K address and the end, exclusive (see §10). In `<libraries/pcie.h>` |
 | `PRM_BoardOwner` | **R/W** | `struct Node *` of the driver that owns the device (see §6) |
 
 `PRM_MemorySize*` differs from `struct pci_dev.base_size[]`: the tag API returns the
@@ -535,6 +536,26 @@ Ask once, when the driver starts.  **Preset the variable to 0:** a `pcie.library
 know the tag leaves it as it is, and 0 is the right offset there.  Give the device both halves of
 the sum.  If it takes 32-bit addresses alone, test that the sum fits.
 
+### [pcie extension] — Which RAM the device reaches
+
+A bridge's window may be smaller than the RAM.  `PRM_DMAWindow` gives its bounds in 68K addresses.
+emu68-common has the structure for both answers and the calls that use it (`dma_mem.h`):
+
+```c
+struct dt_dma_window window = DT_DMA_WINDOW_ALL;    /* what a pcie.library without the tags leaves */
+GetBoardAttrs(pd, PRM_DMAOffset, (ULONG)&window.offset,
+                  PRM_DMAWindow, (ULONG)&window.start, TAG_DONE);
+
+dma_mem_init(&ctx, SysBase);                        /* Emu68's RAM */
+if (!dma_mem_limit(&ctx, &window, DMA_BUS_64BIT))   /* DMA_BUS_32BIT for a device with 32-bit addresses */
+    return FALSE;                                   /* the device reaches none of it */
+pool = dma_pool_create(&ctx);
+```
+
+The pool then gives RAM the device reaches, and `dma_addr_reachable()` tells which of a caller's
+buffers it does.  Copy the others through a buffer from the pool.  Of a bridge with several windows
+the tag reports the first.
+
 ### [openpci] — Legacy allocation
 
 ```c
@@ -545,7 +566,8 @@ if (!dmaBuf)
 pci_freedma_mem(dmaBuf, bufSize);   /* LVO -168 */
 ```
 
-Both allocation functions return cache-line-aligned Fast RAM (`DMA_ALIGN_MIN`).  DMA
+Both allocation functions return cache-line-aligned Fast RAM (`DMA_ALIGN_MIN`) that every
+device reaches, or NULL.  DMA
 transfers require the buffer to be aligned to this boundary; this is the only difference
 from `AllocMem(MEMF_FAST)`.  The flags argument is currently ignored — all allocations
 come from the shared DMA pool.
@@ -816,7 +838,8 @@ layer rather than a blanket guarantee for every legacy PCI driver.
   after the other, but no machine so far has two that a module takes.
 - **32-bit BARs.**  A BAR above 4 GiB on the bus is refused.  DMA addresses may have 64 bits
   (`PRM_DMAOffset`), but the address translation calls of §11 have 32.
-- **DMA reaches the first 2 GiB of RAM,** which is all the RAM the 68K has.
+- **DMA reaches the first 2 GiB of RAM at most,** which is all the RAM the 68K has.  Ask for
+  `PRM_DMAWindow`.
 - **Fixed bus topology on Raspberry Pi 4.**  One root port, one PCIe-to-PCIe bridge,
   one endpoint slot.  There is no multi-root or hotplug support.  On the CM4 a PCIe
   switch or downstream bridge board can be attached to the exposed connector, providing

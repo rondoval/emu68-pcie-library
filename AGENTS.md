@@ -128,6 +128,7 @@ SFD headers are generated at build time by emu68-common's `emu68_sfd_headers()` 
   - **DMA RAM (Fast RAM)**: looked up in the controller's `PCI_REGION_SYS_MEMORY` regions with `pci_virt_to_bus` / `pci_bus_to_virt`; an address outside them gives NULL.
 - Both functions return NULL when no `pci_dev` is supplied.
 - `ctrl->dma_offset` (64 bits) leads from a 68k address of RAM to its bus address. It is computed once, from the inbound window the module reports, not from the tree: on an old Emu68 the tree states the firmware's window, which the module replaces. Drivers read it as `PRM_DMAOffset`. RAM whose bus address does not fit `pci_addr_t` gets no region, so `LibLogicToPhysic` answers NULL and never a cut address.
+- `PRM_DMAWindow` gives the bounds of the first inbound window, the one `dma_offset` comes from (`pcie_ctrl_dma_window()`). Clients cut the RAM they use to it with emu68-common's `dma_mem_limit()`; `pcie_limit_dma_pool()` does that for `base->dmaPool`, once, before anything is allocated from it.
 - `PRM_PCIToHostOffset` is openpci's: from a PCI address in the memory window to the 68k's. It has nothing to do with DMA.
 - `LibObtainPCIRegion` only searches MEM BARs; IO BARs (`bar->type == PCI_REGION_IO`) are skipped per spec: "This function can only gain access to memory mapped regions, not to IO mapped regions."
 

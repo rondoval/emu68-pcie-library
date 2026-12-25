@@ -76,6 +76,9 @@ On all machines:
   address of RAM to get the address a device uses for it. The answer has 64 bits. It is 0 on every
   Pi so far. Preset the variable to 0, which a library without the tag leaves alone. See the
   developer guide, §10.
+- **New tag `PRM_DMAWindow`:** the bounds of the RAM a device reaches. Today
+  that is all the RAM the Pi gives AmigaOS. A driver that asks keeps working if a later Emu68 makes
+  the window smaller. The library's own DMA memory calls keep to the same window.
 - **`PRM_PCIToHostOffset` has openpci's meaning now:** what to add to a PCI address in the memory
   window to get its 68k address, `0x3a000000` on a CM4. It was always 0, which was wrong for that
   use. A program that took it for the offset of DMA addresses has to use `PRM_DMAOffset`; none of

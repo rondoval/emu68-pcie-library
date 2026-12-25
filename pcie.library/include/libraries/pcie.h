@@ -44,4 +44,21 @@
  */
 #define PRM_DMAOffset 0x6EDA0100
 
+/*
+ * The tag that goes with it, get only: which RAM the device reaches.  ti_Data
+ * points to ULONG[2], the first 68k address and the end, exclusive; an end of
+ * 0xFFFFFFFF stands for 4 GiB.  These are the first two members of emu68-common's
+ * struct dt_dma_window (devtree.h), and the third takes the offset:
+ *
+ *     struct dt_dma_window window = DT_DMA_WINDOW_ALL;
+ *     GetBoardAttrs(dev, PRM_DMAOffset, (ULONG)&window.offset,
+ *                        PRM_DMAWindow, (ULONG)&window.start, TAG_DONE);
+ *
+ * The bounds may include addresses with no RAM.  A device must never get the address
+ * of memory outside them: the driver copies such data to RAM inside.  A pcie.library
+ * that does not know the tag leaves the variable alone; its window holds all
+ * of Emu68's RAM.
+ */
+#define PRM_DMAWindow 0x6EDA0101
+
 #endif /* LIBRARIES_PCIE_H */

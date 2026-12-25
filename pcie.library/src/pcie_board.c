@@ -18,6 +18,7 @@
 #include <pci_host.h>
 #include <pci_io.h>
 #include <pci_util.h>
+#include <devtree.h> /* struct dt_dma_window */
 #include <iomem.h>
 #include <minlist.h>
 #include <utility/tagitem.h>
@@ -90,6 +91,20 @@ static ULONG pcie_mem_window_offset(const struct pci_region *mem_window)
     return mem_window ? (ULONG)mem_window->virt_start - (ULONG)mem_window->bus_start : 0u;
 }
 
+/**
+ * pcie_get_dma_window() - Answer PRM_DMAWindow.
+ * @ctrl: the device's controller.
+ * @bounds: gets the first 68k address the device reaches, and the end.
+ */
+static void pcie_get_dma_window(const struct pci_controller *ctrl, ULONG *bounds)
+{
+    struct dt_dma_window window;
+
+    pcie_ctrl_dma_window(ctrl, &window);
+    bounds[0] = window.start;
+    bounds[1] = window.end;
+}
+
 ULONG LibGetBoardAttrsA(struct pci_dev *dev asm("a0"), struct TagItem *tags asm("a1"), struct PCIELibBase *base asm("a6"))
 {
     struct ExecBase *SysBase = base->sysBase;
@@ -127,6 +142,7 @@ ULONG LibGetBoardAttrsA(struct pci_dev *dev asm("a0"), struct TagItem *tags asm(
         case PRM_LegacyIOSpace:   *dest = (ULONG)dev->legacy_io;                      ++count; break;
         case PRM_PCIToHostOffset: *dest = pcie_mem_window_offset(mem_window);         ++count; break;
         case PRM_DMAOffset:       *(bus_addr_t *)tag->ti_Data = ctrl->dma_offset;     ++count; break;
+        case PRM_DMAWindow:       pcie_get_dma_window(ctrl, dest);                    ++count; break;
         case PRM_ROM_Address:     *dest = (ULONG)dev->rom_address;                    ++count; break;
         case PRM_ROM_Size:        *dest = (ULONG)dev->rom_size;                       ++count; break;
         case PRM_ROM_Flags: {
