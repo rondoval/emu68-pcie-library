@@ -18,7 +18,7 @@ from the stack's install tree, so build this component first, from the root of t
 | Part | What it covers |
 |---|---|
 | `logic/bridge.c`, `test_bridge.py` | `LogicBridge`: the windows and interrupts the BCM2711 module reads from its node, and the interrupts of the BCM2712's |
-| `logic/core.c`, `test_core.py` | `LogicCore`: which nodes are offered to a module, the regions made of a bridge's windows, `PRM_DMAOffset` and `PRM_PCIToHostOffset`, address translation |
+| `logic/core.c`, `test_core.py` | `LogicCore`: which nodes are offered to a module, the regions made of a bridge's windows, `PRM_DMAOffset`, `PRM_DMAWindow` and `PRM_PCIToHostOffset`, the RAM the library's own DMA pool keeps, address translation |
 | `trees/` | Trees nobody has: each is emu68-common's `cm4-guest`, or `cm4`, with one thing changed, as its first comment says |
 | `gates/` | Kernel-doc and complexity of the two programs; no peripheral address written into the component's source |
 

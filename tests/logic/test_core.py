@@ -57,7 +57,38 @@ def test_the_dma_offset_has_64_bits(core, inbound, offset):
     """It starts at the 68k address, not at the CPU's, which core.c makes another one."""
     tags = core(OUTBOUND, inbound, "build", "tags")[-1]
     assert numbers(tags, "dma") == (offset,)
-    assert (tags["count"], tags["intact"]) == ("4", "yes")
+    assert (tags["count"], tags["intact"]) == ("5", "yes")
+
+
+@pytest.mark.parametrize("inbound, window", [
+    (IDENTITY, (0, 0x80000000)),
+    ("inbound=0,0x01000000,0x01000000,0,0x78800000", (0x01000000, 0x79800000)),
+    ("inbound=4,0x01000000,0x01000000,0,0x3f000000", (0x01000000, 0x40000000)),
+    ("inbound=0,0,0,1,0", (0, 0xFFFFFFFF)),
+    ("inbound=0,0,0,0x10,0", (0, 0xFFFFFFFF)),
+    ("inbound=0,0x80000000,0x80000000,0,0x80000000", (0x80000000, 0xFFFFFFFF)),
+])
+def test_a_driver_learns_which_ram_the_device_reaches(core, inbound, window):
+    """In 68k addresses, whatever the bus calls them; the end stops at 4 GiB."""
+    tags = core(OUTBOUND, inbound, "build", "tags")[-1]
+    assert numbers(tags, "start", "end") == window
+
+
+def test_of_several_windows_the_first_is_reported_with_its_offset(core):
+    tags = core(OUTBOUND, "inbound=0,0x41000000,0x01000000,0,0x3f000000", "inbound=0,0x80000000,0x40000000,0,0x40000000",
+                "build", "tags")[-1]
+    assert numbers(tags, "start", "end", "dma") == (0x01000000, 0x40000000, 0x40000000)
+
+
+@pytest.mark.parametrize("inbound, left", [
+    (IDENTITY, [LOW[0], HIGH[0]]),
+    ("inbound=0,0,0,0,0x40000000", [LOW[0]]),
+    ("inbound=4,0x40000000,0x40000000,0,0x40000000", [HIGH[0]]),
+    ("inbound=0,0,0,0,0x01000000", []),
+])
+def test_the_library_s_own_dma_memory_lies_in_the_window(core, inbound, left):
+    step = core(OUTBOUND, inbound, *ram(LOW, HIGH), "build", "pool")[-1]
+    assert [int(step[f"block.{i}"], 16) for i in range(int(step["blocks"]))] == left
 
 
 def test_the_host_offset_leads_from_a_bar_s_pci_address_to_the_68k_s(core):

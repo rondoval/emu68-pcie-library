@@ -12,9 +12,10 @@
  *     outbound=<bus>,<68k>,<size>
  *                            the bridge's memory window (its CPU address is OUTBOUND_CPU)
  *     inbound=<bus high>,<bus low>,<68k>,<size high>,<size low>
- *                            its inbound window (its CPU address is the 68k's plus INBOUND_CPU_HIGH)
+ *                            an inbound window (its CPU address is the 68k's plus INBOUND_CPU_HIGH)
  *     ram=<start>,<end>      one more block of Fast RAM in Exec's list
  *     build                  pcie_ctrl_build_regions(), and the choice of the memory window
+ *     pool                   pcie_limit_dma_pool() over the blocks of ram=
  *     tags                   GetBoardAttrsA() of the device
  *     unknown-tag            the same for a tag that does not exist, asked as PRM_DMAOffset is
  *     translate=<address>    pci_logic_to_physic_addr(), and pci_physic_to_logic_addr() of its answer
@@ -50,6 +51,7 @@ enum CoreLvo : LONG
 #define OPCODE_JMP_ABSOLUTE 0x4EF9u
 #define OUTBOUND_CPU_HIGH 6u     /* the CM4's window: host 0x6_00000000 */
 #define INBOUND_CPU_HIGH 1u      /* not the 68k address, so a mix-up of the two shows */
+#define INBOUND_MAX 2u
 #define RAM_BLOCKS_MAX 6u
 #define OFFERS_MAX 32u
 #define WINDOW_NUMBERS 3u        /* outbound= */
@@ -65,7 +67,7 @@ struct Core
     struct Library *DeviceTreeBase; /* the served tree, NULL before tree= */
     struct PCIHostBridge hb;
     struct PCIWindow outbound;
-    struct PCIWindow inbound;
+    struct PCIWindow inbound[INBOUND_MAX];
     struct pci_controller ctrl;
     struct pci_bus bus;
     struct pci_device device;
@@ -177,7 +179,7 @@ static struct Core *core_create(void)
     core.hb.hb_StructSize = sizeof(core.hb);
     core.hb.hb_Name = (CONST_STRPTR) "test";
     core.hb.hb_Outbound = &core.outbound;
-    core.hb.hb_Inbound = &core.inbound;
+    core.hb.hb_Inbound = core.inbound;
     core.ctrl.sysBase = exec;
     core.ctrl.hb = &core.hb;
     core.bus.controller = &core.ctrl;
@@ -253,7 +255,7 @@ static BOOL step_outbound(void *context, const char *prefix, const char *operand
 }
 
 /**
- * step_inbound() - Give the bridge its inbound window.
+ * step_inbound() - Give the bridge one more inbound window.
  * @context: the state.
  * @prefix: the step's prefix.
  * @operands: PCI address (two longwords), 68k address, size (two longwords).
@@ -266,12 +268,11 @@ static BOOL step_inbound(void *context, const char *prefix, const char *operands
     ULONG numbers[INBOUND_NUMBERS];
 
     (void)prefix;
-    if (!logic_numbers(operands, numbers, INBOUND_NUMBERS))
+    if (!logic_numbers(operands, numbers, INBOUND_NUMBERS) || core->hb.hb_InboundCount == INBOUND_MAX)
         return FALSE;
-    core->inbound = (struct PCIWindow){.pw_BusAddr = {numbers[0], numbers[1]},
-                                       .pw_CPUAddr = {INBOUND_CPU_HIGH, numbers[2]},
-                                       .pw_Virtual = (APTR)numbers[2], .pw_Size = {numbers[3], numbers[4]}};
-    core->hb.hb_InboundCount = 1;
+    core->inbound[core->hb.hb_InboundCount++] = (struct PCIWindow){
+        .pw_BusAddr = {numbers[0], numbers[1]}, .pw_CPUAddr = {INBOUND_CPU_HIGH, numbers[2]},
+        .pw_Virtual = (APTR)numbers[2], .pw_Size = {numbers[3], numbers[4]}};
     return TRUE;
 }
 
@@ -321,6 +322,38 @@ static BOOL step_build(void *context, const char *prefix, const char *operands)
 }
 
 /**
+ * step_pool() - Limit the library's DMA pool, and print the blocks it has left: block.N.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: none.
+ *
+ * Return: FALSE for operands.
+ */
+static BOOL step_pool(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    struct dma_mem_ctx *ctx = &core->base.dma_ctx;
+
+    for (ctx->count = 0; ctx->count < core->ramCount; ctx->count++)
+    {
+        struct MemHeader *block = &core->ram[ctx->count];
+        ctx->regions[ctx->count] = (struct dma_mem_region){(ULONG)block->mh_Lower, (ULONG)block->mh_Upper, block};
+    }
+    struct ExecBase *SysBase = core->base.sysBase;
+    AddTailMinList(&core->base.controllers, &core->ctrl.node);
+    pcie_limit_dma_pool(&core->base);
+    logic_print_number(prefix, ".blocks", ctx->count);
+    for (u32 i = 0; i < ctx->count; i++)
+    {
+        char key[LOGIC_KEY_TEXT];
+
+        logic_key(key, prefix, ".block.%lu", (unsigned long)i);
+        kv_hex(key, ctx->regions[i].start);
+    }
+    return operands == NULL;
+}
+
+/**
  * step_tags() - Ask for the tags that speak of addresses, and for one behind them.
  * @context: the state.
  * @prefix: the step's prefix.
@@ -333,10 +366,11 @@ static BOOL step_tags(void *context, const char *prefix, const char *operands)
     struct Core *core = context;
     ULONG low = UNTOUCHED, host = UNTOUCHED, vendor = UNTOUCHED;
     ULONG offset[] = {UNTOUCHED, UNTOUCHED, UNTOUCHED}; /* the last is behind the answer */
+    ULONG window[] = {UNTOUCHED, UNTOUCHED, UNTOUCHED};
     struct TagItem tags[] = {
         {PRM_PCIMemWindowLow, (ULONG)&low}, {PRM_PCIToHostOffset, (ULONG)&host},
-        {PRM_DMAOffset, (ULONG)offset},     {PRM_Vendor, (ULONG)&vendor},
-        {TAG_DONE, 0},
+        {PRM_DMAOffset, (ULONG)offset},     {PRM_DMAWindow, (ULONG)window},
+        {PRM_Vendor, (ULONG)&vendor},       {TAG_DONE, 0},
     };
     char key[LOGIC_KEY_TEXT];
     char text[LOGIC_VALUE_TEXT];
@@ -348,7 +382,11 @@ static BOOL step_tags(void *context, const char *prefix, const char *operands)
     kv_hex(key, host);
     snprintf(text, sizeof(text), "0x%lx%08lx", (unsigned long)offset[0], (unsigned long)offset[1]);
     logic_print_text(prefix, ".dma", text);
-    logic_print_flag(prefix, ".intact", offset[2] == UNTOUCHED && vendor == TEST_VENDOR);
+    logic_key(key, prefix, ".start");
+    kv_hex(key, window[0]);
+    logic_key(key, prefix, ".end");
+    kv_hex(key, window[1]);
+    logic_print_flag(prefix, ".intact", offset[2] == UNTOUCHED && window[2] == UNTOUCHED && vendor == TEST_VENDOR);
     return operands == NULL;
 }
 
@@ -410,7 +448,7 @@ static const struct LogicStep steps[] = {
     {"tree", step_tree},           {"attach", step_attach}, {"outbound", step_outbound},
     {"inbound", step_inbound},     {"ram", step_ram},       {"build", step_build},
     {"tags", step_tags},           {"unknown-tag", step_unknown_tag},
-    {"translate", step_translate},
+    {"translate", step_translate}, {"pool", step_pool},
 };
 
 static const struct LogicProgram program = {"core", steps, LOGIC_COUNT_OF(steps), print_state};
