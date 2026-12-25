@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * ram-moved.dts - no board: the CM4 with its RAM 1 GiB higher for the host than for the 68k. The bridge's
+ * window ends at host address 2 GiB, so its devices reach a part of the RAM.
+ */
+/include/ "cm4-guest.dts"
+
+/ {
+	scb {   /* #address-cells = <2>, #size-cells = <2> */
+		dma-ranges = <0x0 0x41000000  0x0 0x01000000  0x0 0x78800000>;
+	};
+};

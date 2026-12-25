@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * window-host-address.dts - no board: the CM4 with an inbound window that starts at another host address than 0.
+ */
+/include/ "cm4-guest.dts"
+
+/ {
+	scb {   /* #address-cells = <2>, #size-cells = <2> */
+		pcie@7d500000 { /* #address-cells = <3>, #size-cells = <2> */
+			dma-ranges = <0x02000000 0x0 0x00000000  0x0 0x01000000  0x0 0x80000000>;
+		};
+	};
+};

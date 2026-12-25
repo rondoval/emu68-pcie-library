@@ -1,0 +1,33 @@
+# The logic tier's programs, run under vamos on the host (emu68-common's
+# emu68_logic_program()). Each includes the source under test, so its static functions are in
+# reach. No debug definitions here: nothing answers at the debug port under vamos.
+find_package(Emu68Common 3.0 CONFIG REQUIRED)
+find_package(GIC400 1.3 CONFIG REQUIRED)
+
+# LogicBridge: what the BCM2711's module, and the code both modules share, read from the tree.
+emu68_logic_program(LogicBridge
+    SOURCES bridge.c ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb.c
+            ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb_irq.c ${PROJECT_SOURCE_DIR}/hostbridge/support/pci_dt.c
+    INCLUDES ${PROJECT_SOURCE_DIR}
+             ${PROJECT_SOURCE_DIR}/hostbridge/bcm2711 ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb
+             ${PROJECT_SOURCE_DIR}/hostbridge/support ${PROJECT_SOURCE_DIR}/hostbridge/include
+             ${PROJECT_SOURCE_DIR}/pcie.library/include ${PCIE_GENERATED_INCLUDE_DIR}
+    LIBRARIES GIC400::gic400_headers
+    OPTIONS ${PCIE_TEST_WARNINGS})
+
+# LogicCore: pcie.library's search for bridges, its regions, tags and address translation.
+file(GLOB pcie_core_sources CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/pcie/src/*.c)
+emu68_logic_program(LogicCore
+    SOURCES core.c ${pcie_core_sources}
+            ${PROJECT_SOURCE_DIR}/pcie.library/src/pcie_board.c ${PROJECT_SOURCE_DIR}/pcie.library/src/pcie_find.c
+            ${PROJECT_SOURCE_DIR}/pcie.library/src/pcie_io.c ${PROJECT_SOURCE_DIR}/pcie.library/src/pcie_irq.c
+            ${PROJECT_SOURCE_DIR}/pcie.library/src/pcie_mem.c
+    INCLUDES ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/hostbridge/include ${PCIE_GENERATED_INCLUDE_DIR}
+    OPTIONS ${PCIE_TEST_WARNINGS})
+# As in pcie.library/CMakeLists.txt: two of its headers define the same constants
+target_include_directories(LogicCore SYSTEM PRIVATE
+    ${PROJECT_SOURCE_DIR}/pcie/include ${PROJECT_SOURCE_DIR}/pcie.library/include)
+
+foreach(program LogicBridge LogicCore)
+    add_dependencies(${program} pcie_library_sfd_headers)
+endforeach()

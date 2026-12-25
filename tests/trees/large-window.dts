@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * large-window.dts - no board: the CM4 on today's Emu68, with the inbound window of a board with 8 GiB of RAM.
+ */
+/include/ "cm4.dts"
+
+/ {
+	scb {   /* #address-cells = <2>, #size-cells = <2> */
+		pcie@7d500000 { /* #address-cells = <3>, #size-cells = <2> */
+			dma-ranges = <0x02000000 0x4 0x00000000  0x0 0x00000000  0x2 0x00000000>;
+		};
+	};
+};
