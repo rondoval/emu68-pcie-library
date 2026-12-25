@@ -69,9 +69,8 @@ hand:
 > **Note:** do **not** install `openpci.library` on a system that has a real PCI expansion
 > board (Mediator, Prometheus, G-REX, …): that board's own library has the same name.
 
-The modules also need `gic400.library`. Emu68 usually carries its own copy, which is already
-loaded when AmigaOS starts; a copy in `LIBS:` (from the `emu68-gic400-library` package) is used
-only when Emu68 has none. With no `gic400.library` at all the bus still works, but no device
+The modules also need `gic400.library`. Emu68 carries it since 1.1.0-beta.1, and it is already
+loaded when AmigaOS starts. With no `gic400.library` at all the bus still works, but no device
 gets an interrupt.
 
 For a Kickstart, put in `pcie.library` and your Pi's module; the forwarders are not needed there.

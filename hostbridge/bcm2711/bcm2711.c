@@ -149,7 +149,7 @@ static s32 bcm2711_inbound_from_tree(struct brcm_pcie *pcie, APTR DeviceTreeBase
 	const u32 ram_address = (u32)DT_GetBaseAddressVirtual(DeviceTreeBase, memory, 0);
 	DT_CloseKey(memory);
 	struct dt_dma_window ram;
-	if (ram_address == 0 || !DT_GetDmaWindow64(DeviceTreeBase, node, ram_address, 1, &ram))
+	if (ram_address == 0 || !DT_GetDmaWindow(DeviceTreeBase, node, ram_address, 1, &ram))
 		return -EINVAL;
 
 	/* Cut the block to the bridge's window.  The window starts at CPU address 0 (bcm2711_inbound_is_possible()),
