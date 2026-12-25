@@ -24,7 +24,7 @@ from the stack's install tree, so build this component first, from the root of t
 
 **The trees** `cm4` and `pi5` are dumps of real machines, in the form today's Emu68 gives them. `cm4-guest`
 and `pi5-guest` are the same boards in the new form, with the `guest-ranges` flag
-(`docs/devicetree-contract-proposal.md` of emu68-driver-stack). They live in emu68-common.
+(`docs/devicetree-contract.md` of emu68-driver-stack). They live in emu68-common.
 
 **The programs include the source under test**, so its static functions are in reach. The header comment
 of each lists its steps. The harness's fake Exec lacks some calls the library makes; `core.c` adds them.

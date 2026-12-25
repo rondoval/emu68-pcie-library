@@ -54,7 +54,7 @@ tree's records as they are, and emu68-common's walks give the 68k addresses; a w
 cannot make (size no power of two, PCI address no multiple of it, CPU address not 0, the MSI address
 inside) refuses the bridge. What the bridge is programmed with (`pcie->inbound`) and what the core is
 told (`pcie->reach`, the RAM in it) then differ. Without the flag the two `*_legacy()` functions do as
-2.8 did. They go when no supported Emu68 lacks the flag. The rules: `docs/devicetree-contract-proposal.md`
+2.8 did. They go when no supported Emu68 lacks the flag. The rules: `docs/devicetree-contract.md`
 of emu68-driver-stack.
 
 **BCM2712 specifics** (all in `bcm2712.c`, each with the Linux function it follows): the bridge

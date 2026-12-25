@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """What the host bridge modules read from the device tree (LogicBridge): the BCM2711's windows on the CM4's tree as
 it is today and with "guest-ranges", on trees nobody has, and the interrupts of both chips. The rules are those of the
-device tree contract (emu68-driver-stack/docs/devicetree-contract-proposal.md, 5.2)."""
+device tree contract (emu68-driver-stack/docs/devicetree-contract.md, 5.2)."""
 from __future__ import annotations
 
 import pytest
