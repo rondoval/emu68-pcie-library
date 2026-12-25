@@ -223,7 +223,8 @@ The full set of tags:
 | `PRM_PCIMemWindowLow` | R | PCI bus address of low end of memory window |
 | `PRM_PCIMemWindowHigh` | R | PCI bus address of high end of memory window |
 | `PRM_LegacyIOSpace` | R | Always NULL (0) on the Pis — IO space is not mapped |
-| `PRM_PCIToHostOffset` | R | Always 0 on the Pis — 68K and PCI bus addresses for Fast RAM are identical (1:1) |
+| `PRM_PCIToHostOffset` | R | What to add to a PCI address in the memory window (`PRM_PCIMemWindowLow` to `High`, where the BARs are) to get its 68K address; 0 without such a window. Not for DMA |
+| `PRM_DMAOffset` | R | **[pcie extension]** What to add to the 68K address of a byte of RAM to get the address the device uses for it. **64 bits:** `ti_Data` points to 8 bytes (see §10). In `<libraries/pcie.h>` |
 | `PRM_BoardOwner` | **R/W** | `struct Node *` of the driver that owns the device (see §6) |
 
 `PRM_MemorySize*` differs from `struct pci_dev.base_size[]`: the tag API returns the
@@ -513,10 +514,26 @@ point).
 
 ## 10. DMA Memory
 
-Fast RAM in the Emu68 environment has a 1:1 mapping between 68K addresses, ARM physical
-addresses, and PCIe bus addresses — no bounce buffers or address translation required.
-Any MEMF_FAST memory that is physically PI4/CM4 RAM is directly addressable by the PCIe
-DMA engine at the same numeric address the CPU uses.
+A device reaches the Pi's RAM directly, with no bounce buffers.  The address it uses for a byte
+is the 68K's address plus an offset that is the same for all the RAM it reaches.  The offset is
+0 on every Pi so far, but ask for it: a driver that assumes 0 has the device read and write the
+wrong memory on a machine where it is not.
+
+### [pcie extension] — The DMA offset
+
+```c
+#include <libraries/pcie.h>
+#include <types.h>              /* emu68-common: bus_addr_t, 64 bits */
+
+bus_addr_t dmaOffset = 0;       /* what a pcie.library without the tag leaves */
+GetBoardAttrs(pd, PRM_DMAOffset, (ULONG)&dmaOffset, TAG_DONE);
+
+bus_addr_t busAddr = (ULONG)buffer + dmaOffset;     /* what the device gets */
+```
+
+Ask once, when the driver starts.  **Preset the variable to 0:** a `pcie.library` that does not
+know the tag leaves it as it is, and 0 is the right offset there.  Give the device both halves of
+the sum.  If it takes 32-bit addresses alone, test that the sum fits.
 
 ### [openpci] — Legacy allocation
 
@@ -567,8 +584,8 @@ A Pi has two distinct address spaces that require translation:
   maps them down into the 32-bit 68K address space.  The library stores both the 68K
   virtual address (`virt_addr`) and the PCI bus address (`bus_addr`) for each BAR;
   offset arithmetic translates between them.
-- **DMA / Fast RAM** — 68K address == ARM physical address == PCIe bus address (1:1).
-  The DMA region table records the base and size of each Fast RAM region.
+- **DMA / Fast RAM** — the bus address is the 68K address plus `PRM_DMAOffset` (§10), which is
+  0 on every Pi so far.  The library knows which blocks of Fast RAM a device reaches.
 
 ### [openpci] — `pci_logic_to_physic_addr()` / `pci_physic_to_logic_addr()`
 
@@ -583,9 +600,11 @@ APTR logicalAddr = pci_physic_to_logic_addr(pciBusAddr, pd);  /* LVO -180 */
 Both functions:
 1. Check whether the address falls within any BAR MMIO window and apply the window's
    offset to translate between 68K virtual and PCI bus address.
-2. Check whether the address falls within a mapped Fast RAM region (1:1 address space)
-   and apply the DMA region offset.
-3. Return **NULL** if `dev` is NULL or the address does not fall within any known range.
+2. Check whether the address falls within a block of Fast RAM the device reaches, and apply
+   the DMA offset.
+3. Return **NULL** if `dev` is NULL or the address does not fall within any known range.  That
+   includes RAM whose bus address needs more than 32 bits, as the calls return a pointer: use
+   `PRM_DMAOffset` in new drivers.
 
 ---
 
@@ -795,7 +814,9 @@ layer rather than a blanket guarantee for every legacy PCI driver.
   needs a host-bridge module of its own (§16).
 - **One bridge in use.**  The library keeps a list of bridges and numbers their buses one
   after the other, but no machine so far has two that a module takes.
-- **32-bit addresses.**  A BAR above 4 GiB is refused, and DMA reaches the first 2 GiB of RAM.
+- **32-bit BARs.**  A BAR above 4 GiB on the bus is refused.  DMA addresses may have 64 bits
+  (`PRM_DMAOffset`), but the address translation calls of §11 have 32.
+- **DMA reaches the first 2 GiB of RAM,** which is all the RAM the 68K has.
 - **Fixed bus topology on Raspberry Pi 4.**  One root port, one PCIe-to-PCIe bridge,
   one endpoint slot.  There is no multi-root or hotplug support.  On the CM4 a PCIe
   switch or downstream bridge board can be attached to the exposed connector, providing
@@ -814,7 +835,8 @@ the seven calls of `sfd/pcihostbridge.sfd`; `<libraries/pcihostbridge.h>` docume
 the structure they share.  `pcie.library` is the only caller.
 
 **How it is found.**  At its first open, `pcie.library` walks the device tree for nodes with
-`device_type = "pci"` that are not disabled.  For each string of such a node's `compatible`
+`device_type = "pci"`.  It skips one whose `status` is `disabled`, or `reserved` as the Pi 5's
+bridge to the RP1 can be, with all the nodes below it.  For each string of such a node's `compatible`
 property it drops the vendor prefix and opens `<rest>.hostbridge`: `brcm,bcm2711-pcie` gives
 `bcm2711-pcie.hostbridge`.  The first module whose `HBAttach(node)` returns a bridge has the
 node.  Name your module after the node it drives and return NULL for a node you do not want.
@@ -831,9 +853,13 @@ node.  Name your module after the node it drives and return NULL for a node you 
 
 `struct PCIHostBridge` describes the bridge as data, filled once in `HBAttach` and read-only
 afterwards: the outbound windows (where device BARs go, with the 68k address of each), the
-inbound windows (the RAM a device may reach), the bus numbers it decodes, and its message
+inbound windows (the RAM a device may reach, with the 68k address of each), the bus numbers it decodes, and its message
 interrupts: how many slots, and the address and first data value a device must write to raise
 one.  Slot *n* is data value `hb_MsgData + n`.
+
+There must be at least one inbound window, or the library refuses the bridge.  The bus address
+minus the 68k address of the first is the offset drivers get as `PRM_DMAOffset`, so it has to be
+the same in all of them.
 
 What stays on which side:
 
@@ -854,7 +880,7 @@ Broadcom modules are the worked example: `hostbridge/brcmstb/` is the shared bri
 
 Limits of the interface as it stands: a message is one address and a data value per slot, which
 fits a demultiplexer in the bridge or a GICv2m frame but not a GICv3 ITS; the library uses at
-most 32 message slots per bridge; addresses are 32-bit on both sides.
+most 32 message slots per bridge; device BARs are placed below 4 GiB on the bus.
 
 ---
 

@@ -26,6 +26,8 @@
 
 struct brcm_pcie;
 
+#define BRCM_INTX_PINS 4 /* INTA..INTD */
+
 /* brcm_pcie_cfg.quirks */
 #define BRCM_QUIRK_NO_SSC BIT(0)		  /* the PHY cannot do spread-spectrum clocking */
 #define BRCM_QUIRK_EMPTY_SLOT_OK BIT(1)	  /* the port is a slot: no link is not a failure */
@@ -90,9 +92,10 @@ struct brcm_pcie
 	u32 gen;		   /* fastest link generation to negotiate, 0 = the bridge's default */
 	BOOL ssc;		   /* use spread-spectrum clocking */
 	s32 msi_gic_irq;   /* GIC interrupt of the MSI demux, -1 if none */
-	s32 pin_gic_irq[4]; /* GIC interrupt of INTA..INTD, -1 if not wired */
+	s32 pin_gic_irq[BRCM_INTX_PINS]; /* GIC interrupt of INTA..INTD, -1 if not wired */
 	struct PCIWindow outbound[BRCM_NUM_PCIE_OUT_WINS]; /* hb.hb_Outbound */
-	struct PCIWindow inbound;						   /* hb.hb_Inbound: the one window this stack uses */
+	struct PCIWindow inbound; /* the one inbound window this stack uses, as the bridge is programmed */
+	struct PCIWindow reach;	  /* the 68k's RAM in it, where describe() made hb.hb_Inbound point here */
 	struct brcm_soc soc; /* the SoC file's own */
 
 	/* Running state */
@@ -132,6 +135,15 @@ void brcm_pcie_detach(struct brcm_pcie *pcie);
  * Return: its 4 KiB, or NULL when unreachable; valid until the next call.
  */
 APTR brcm_pcie_map_config(struct brcm_pcie *pcie, ULONG bus, ULONG devfn);
+
+/**
+ * brcm_pcie_describe_interrupts() - read the bridge's interrupts from its node
+ * @pcie:           The bridge; msi_gic_irq and pin_gic_irq are set, -1 for one
+ *                  the tree does not lead to a GIC-400
+ * @DeviceTreeBase: devicetree.resource
+ * @node:           The bridge's node
+ */
+void brcm_pcie_describe_interrupts(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node);
 
 /** brcm_pcie_link_up() - whether the link to the device is up */
 BOOL brcm_pcie_link_up(const struct brcm_pcie *pcie);

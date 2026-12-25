@@ -200,6 +200,8 @@ compat/             bcmpcie.library and openpci.library: forwarders, one source
 sfd/                pcie.sfd (the library's functions and LVOs), pcihostbridge.sfd (a module's)
 
 lspci/              Standalone AmigaOS CLI diagnostic tool
+
+tests/              Host tests: the sources above under vamos, on device trees (tests/README.md)
 ```
 
 ---

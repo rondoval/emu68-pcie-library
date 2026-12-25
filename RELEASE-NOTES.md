@@ -72,12 +72,26 @@ On all machines:
 - **Host-bridge modules.** Support for a PCIe host bridge is a library named after the bridge's
   device-tree `compatible` string, with the seven calls of `sfd/pcihostbridge.sfd`
   (`<libraries/pcihostbridge.h>`). See the developer guide, §16.
+- **New tag `PRM_DMAOffset`** for `GetBoardAttrsA()` (`<libraries/pcie.h>`): what to add to a 68k
+  address of RAM to get the address a device uses for it. The answer has 64 bits. It is 0 on every
+  Pi so far. Preset the variable to 0, which a library without the tag leaves alone. See the
+  developer guide, §10.
+- **`PRM_PCIToHostOffset` has openpci's meaning now:** what to add to a PCI address in the memory
+  window to get its 68k address, `0x3a000000` on a CM4. It was always 0, which was wrong for that
+  use. A program that took it for the offset of DMA addresses has to use `PRM_DMAOffset`; none of
+  the emu68-driver-stack's drivers read it.
+- **A bridge whose device-tree `status` is `reserved` is skipped,** as a disabled one is, with
+  everything below it.
+- **The bridge of a Pi 4 or CM4 follows the device tree** on an Emu68 whose tree has the
+  `guest-ranges` flag. On every other Emu68 it is set up as before.
 - `openpci.library` is 45.14: it forwards to `pcie.library`. Its calls are unchanged.
 
 ---
 
 ## Build & tooling
 
+- `tests/run.sh host` runs the library's and the modules' sources on the PC, on device trees
+  (`tests/README.md`).
 - The library no longer uses `gic400.library` or `mailbox.resource`; the modules do.
 - `PCIE_MEM_WIN0_LO/HI(win)` step by 8 bytes per window, as the registers do. Only window 0 was
   ever used, so nothing changed on hardware.

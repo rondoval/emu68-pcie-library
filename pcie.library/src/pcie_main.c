@@ -172,44 +172,98 @@ static inline u64 pcie_window_u64(const ULONG *pair)
     return ((u64)pair[0] << 32) | pair[1];
 }
 
-/*
- * Build ctrl->regions from the bridge's description: one region per outbound
- * window the library's address types can hold, then one per block of Fast RAM
- * that an inbound window covers.  The second kind is what LogicToPhysic()
+/**
+ * pcie_ctrl_add_window() - Make the region of an outbound window.
+ * @ctrl: the controller; a window its address types cannot hold is left out.
+ * @win: the window.
+ */
+static void pcie_ctrl_add_window(struct pci_controller *ctrl, const struct PCIWindow *win)
+{
+    const u64 bus = pcie_window_u64(win->pw_BusAddr);
+    const u64 size = pcie_window_u64(win->pw_Size);
+
+    /* pci_addr_t and pci_size_t are narrower than the window's fields */
+    if (size == 0 || bus > PCI_ADDR_MAX || size - 1 > PCI_ADDR_MAX - bus)
+    {
+        Kprintf("[pcie] %s: outbound window at 0x%lx%08lx is beyond the library's address range, ignoring\n", __func__,
+                (ULONG)(bus >> 32), (ULONG)bus);
+        return;
+    }
+
+    u32 flags = PCI_REGION_MEM;
+    if (win->pw_Flags & PCIWF_IO)
+        flags = PCI_REGION_IO;
+    else if (win->pw_Flags & PCIWF_PREFETCH)
+        flags = PCI_REGION_PREFETCH;
+
+    struct pci_region *region = &ctrl->regions[ctrl->region_count++];
+    pci_set_region(region, (pci_addr_t)bus, (phys_addr_t)pcie_window_u64(win->pw_CPUAddr), (pci_size_t)size, flags);
+    region->virt_start = win->pw_Virtual;
+}
+
+/**
+ * pcie_ctrl_add_ram() - Make the region of a block of RAM, if devices reach all of it.
+ * @ctrl: the controller, with its dma_offset set.
+ * @start: the block's 68k address.
+ * @end: its end, exclusive.
+ *
+ * Return: TRUE if there is one now; FALSE for a block outside the inbound
+ * windows, or one whose bus addresses pci_addr_t does not hold.
+ */
+static BOOL pcie_ctrl_add_ram(struct pci_controller *ctrl, u32 start, u32 end)
+{
+    const struct PCIHostBridge *hb = ctrl->hb;
+    const bus_addr_t bus = start + ctrl->dma_offset;
+
+    if (bus > PCI_ADDR_MAX || end - start - 1u > PCI_ADDR_MAX - bus)
+        return FALSE;
+
+    for (u32 i = 0; i < hb->hb_InboundCount; i++)
+    {
+        const struct PCIWindow *win = &hb->hb_Inbound[i];
+        const u32 first = (u32)win->pw_Virtual;
+
+        if (start < first || end - first > pcie_window_u64(win->pw_Size))
+            continue;
+
+        struct pci_region *region = &ctrl->regions[ctrl->region_count++];
+        pci_set_region(region, (pci_addr_t)bus, pcie_window_u64(win->pw_CPUAddr) + (start - first), end - start,
+                       PCI_REGION_MEM | PCI_REGION_SYS_MEMORY);
+        region->virt_start = (u8 *)start;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/**
+ * pcie_ctrl_build_regions() - Build ctrl->regions and ctrl->dma_offset from the bridge's description.
+ * @ctrl: the controller.
+ *
+ * There is one region per outbound window, then one per block of Fast RAM that
+ * an inbound window covers.  The second kind is what LogicToPhysic()
  * translates DMA buffers with, so RAM a device cannot reach (Zorro or
  * accelerator memory) is left out.
+ *
+ * Return: 0; -EINVAL for a bridge without an inbound window, behind which no
+ * device could work, or -ENOMEM.
  */
 static s32 pcie_ctrl_build_regions(struct pci_controller *ctrl)
 {
     struct ExecBase *SysBase = ctrl->sysBase;
     const struct PCIHostBridge *hb = ctrl->hb;
 
+    if (hb->hb_InboundCount == 0)
+        return -EINVAL;
+    ctrl->dma_offset = pcie_window_u64(hb->hb_Inbound->pw_BusAddr) - (u32)hb->hb_Inbound->pw_Virtual;
+    Kprintf("[pcie] %s: %s: bus address = 68k address + 0x%lx%08lx\n", __func__, hb->hb_Name,
+            (ULONG)(ctrl->dma_offset >> 32), (ULONG)ctrl->dma_offset);
+
     ctrl->regions = AllocVec(((ULONG)hb->hb_OutboundCount + CONFIG_NR_DRAM_BANKS) * sizeof(struct pci_region), MEMF_CLEAR);
     if (!ctrl->regions)
         return -ENOMEM;
 
     for (u32 i = 0; i < hb->hb_OutboundCount; i++)
-    {
-        const struct PCIWindow *win = &hb->hb_Outbound[i];
-        u64 bus = pcie_window_u64(win->pw_BusAddr), size = pcie_window_u64(win->pw_Size);
-
-        /* pci_addr_t and pci_size_t are narrower than the window's fields */
-        if (size == 0 || size - 1 > (u64) ~(pci_addr_t)0 - bus || bus > (u64) ~(pci_addr_t)0)
-        {
-            Kprintf("[pcie] %s: outbound window %ld is beyond the library's address range, ignoring\n", __func__, i);
-            continue;
-        }
-
-        u32 flags = PCI_REGION_MEM;
-        if (win->pw_Flags & PCIWF_IO)
-            flags = PCI_REGION_IO;
-        else if (win->pw_Flags & PCIWF_PREFETCH)
-            flags = PCI_REGION_PREFETCH;
-
-        struct pci_region *region = &ctrl->regions[ctrl->region_count++];
-        pci_set_region(region, (pci_addr_t)bus, (phys_addr_t)pcie_window_u64(win->pw_CPUAddr), (pci_size_t)size, flags);
-        region->virt_start = win->pw_Virtual;
-    }
+        pcie_ctrl_add_window(ctrl, &hb->hb_Outbound[i]);
 
     Forbid();
     u32 banks = 0;
@@ -218,24 +272,9 @@ static s32 pcie_ctrl_build_regions(struct pci_controller *ctrl)
          mh = (struct MemHeader *)mh->mh_Node.ln_Succ)
     {
         u32 start = (u32)mh->mh_Lower, end = (u32)mh->mh_Upper; /* end is exclusive */
-        if ((mh->mh_Attributes & MEMF_FAST) == 0 || end <= start)
-            continue;
 
-        for (u32 i = 0; i < hb->hb_InboundCount; i++)
-        {
-            const struct PCIWindow *win = &hb->hb_Inbound[i];
-            u64 cpu = pcie_window_u64(win->pw_CPUAddr), size = pcie_window_u64(win->pw_Size);
-            if (start < cpu || end > cpu + size)
-                continue;
-
-            /* The device sees this RAM at the window's offset from its CPU address */
-            u64 bus = pcie_window_u64(win->pw_BusAddr) + (start - cpu);
-            struct pci_region *region = &ctrl->regions[ctrl->region_count++];
-            pci_set_region(region, (pci_addr_t)bus, start, end - start, PCI_REGION_MEM | PCI_REGION_SYS_MEMORY);
-            region->virt_start = (u8 *)start;
+        if ((mh->mh_Attributes & MEMF_FAST) != 0 && end > start && pcie_ctrl_add_ram(ctrl, start, end))
             banks++;
-            break;
-        }
     }
     Permit();
 
@@ -337,7 +376,7 @@ static const char hostbridge_suffix[] = ".hostbridge";
  * "vendor,device" strings.  Each names a module: "brcm,bcm2711-pcie" is
  * bcm2711-pcie.hostbridge, in LIBS: or resident.  The first module that
  * opens and attaches wins; a module returns NULL for a node it does not
- * drive, such as a bridge Emu68 keeps for itself.
+ * drive.
  */
 static struct PCIHostBridge *pcie_attach_node(struct ExecBase *SysBase, APTR DeviceTreeBase, APTR node, struct Library **hostp)
 {
@@ -385,11 +424,17 @@ static struct PCIHostBridge *pcie_attach_node(struct ExecBase *SysBase, APTR Dev
     return NULL;
 }
 
-/*
- * Attach every PCI host bridge below @node that a module takes, depth first.
- * A host bridge node has device_type "pci" and is not disabled; so do the
- * PCI-to-PCI bridges the device tree lists below one, which no module is
- * named after.
+/**
+ * pcie_attach_tree() - Attach every PCI host bridge below a node that a module takes, depth first.
+ * @base: the library; the controllers are added to its list.
+ * @DeviceTreeBase: devicetree.resource.
+ * @node: the node.
+ *
+ * A host bridge node has device_type "pci"; so do the PCI-to-PCI bridges the
+ * device tree lists below one, which no module is named after.  A bridge whose
+ * "status" does not leave it to drivers is passed over with all that is below
+ * it: "disabled", or "reserved" for one that Emu68 keeps for itself, as the
+ * Pi 5's to the RP1.  The buses below it are part of it.
  */
 static void pcie_attach_tree(struct PCIELibBase *base, APTR DeviceTreeBase, APTR node)
 {
@@ -398,12 +443,11 @@ static void pcie_attach_tree(struct PCIELibBase *base, APTR DeviceTreeBase, APTR
     for (APTR child = DT_GetChild(node, NULL); child != NULL; child = DT_GetChild(node, child))
     {
         APTR type = DT_FindProperty(child, (CONST_STRPTR) "device_type");
-        APTR status = DT_FindProperty(child, (CONST_STRPTR) "status");
-        BOOL is_pci = type != NULL && strcmp(DT_GetPropValue(type), "pci") == 0;
-        BOOL disabled = status != NULL && strncmp(DT_GetPropValue(status), "ok", 2) != 0;
-
-        if (is_pci && !disabled)
+        if (type != NULL && strcmp(DT_GetPropValue(type), "pci") == 0)
         {
+            if (!DT_IsAvailable(DeviceTreeBase, child))
+                continue;
+
             struct Library *host;
             struct PCIHostBridge *hb = pcie_attach_node(SysBase, DeviceTreeBase, child, &host);
             if (hb != NULL)

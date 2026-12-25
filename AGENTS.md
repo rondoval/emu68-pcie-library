@@ -7,9 +7,9 @@
 - `<name>.hostbridge`: one module per SoC's PCIe host bridge (`bcm2711-pcie`, `bcm2712-pcie`), an AmigaOS library with the seven calls of `sfd/pcihostbridge.sfd`. `pcie.library` is its only caller.
 - `bcmpcie.library` (the library's name before 3.0) and `openpci.library`: forwarders, one jump per LVO; new code opens `pcie.library`.
 
-**Finding the bridge** (`pcie.library/src/pcie_main.c`, first `LibOpen`): every device-tree node with `device_type = "pci"` that is not disabled; for each of its `compatible` strings, less the vendor prefix, `OpenLibrary("<name>.hostbridge")` and `HBAttach(node)`. A module returns NULL for a node it does not drive. The bcm2712 module takes only the alias `pcie1` and needs `/emu68/bcm2712-pcie1`; the RP1's bridge (pcie2) is Emu68's and is never touched.
+**Finding the bridge** (`pcie.library/src/pcie_main.c`, first `LibOpen`): every device-tree node with `device_type = "pci"` whose `status` leaves it to drivers (`DT_IsAvailable()`: neither disabled nor reserved; what is below such a bridge is skipped with it); for each of its `compatible` strings, less the vendor prefix, `OpenLibrary("<name>.hostbridge")` and `HBAttach(node)`. A module returns NULL for a node it does not drive. The bcm2712 module takes only the alias `pcie1` and needs `/emu68/bcm2712-pcie1`; the RP1's bridge (pcie2) is Emu68's and is never touched. A new Emu68 marks it reserved.
 
-**The contract** (`hostbridge/include/libraries/pcihostbridge.h`): `struct PCIHostBridge` describes the bridge as data (outbound and inbound windows, bus range, MSI address and data base, number of message slots). Configuration access is one call, `HBMapConfig()`, which returns a pointer the core reads and writes itself, valid until the next call, under `base->semaphore`. Interrupt sources are numbers: `PCIHB_INT_MSG(slot)` and `PCIHB_INT_PIN(devfn, pin)`. The core keeps what is PCI (pin swizzle, slot pool, MSI/MSI-X capability programming, which server serves which vector); the module keeps what is the bridge's (GIC lines, gic400, the demux interrupt). The core's wrappers are in `pcie/include/pci_host.h`; nothing else in the core may include a module header.
+**The contract** (`hostbridge/include/libraries/pcihostbridge.h`): `struct PCIHostBridge` describes the bridge as data (outbound and inbound windows, bus range, MSI address and data base, number of message slots). An inbound window is the RAM a device reaches, with its 68k address in `pw_Virtual`; there is at least one, all at one offset. Configuration access is one call, `HBMapConfig()`, which returns a pointer the core reads and writes itself, valid until the next call, under `base->semaphore`. Interrupt sources are numbers: `PCIHB_INT_MSG(slot)` and `PCIHB_INT_PIN(devfn, pin)`. The core keeps what is PCI (pin swizzle, slot pool, MSI/MSI-X capability programming, which server serves which vector); the module keeps what is the bridge's (GIC lines, gic400, the demux interrupt). The core's wrappers are in `pcie/include/pci_host.h`; nothing else in the core may include a module header.
 
 **The Broadcom modules** share `hostbridge/brcmstb/` as sources, compiled once per module with that SoC's `brcm_soc.h` and its `const struct brcm_pcie_cfg brcm_pcie_soc`, so LTO folds the SoC's choices and neither binary carries the other's code. `brcm_pcie_attach()` is the bring-up as a list of named steps in Linux's order (`drivers/pci/controller/pcie-brcmstb.c`); what differs per SoC is a cfg hook or quirk, never an `if (soc)`.
 
@@ -25,12 +25,12 @@
 | `pcie/src/pci_irq.c` | Interrupt core: choice of type, message-slot pool, servers, runtime mask (`pci_irq.h` holds the vocabulary and every core prototype) |
 | `pcie/src/pcie_msi.c`, `pcie_msix.c`, `pci_int.c` | One interrupt type each: probe-time discovery and device programming |
 | `pcie/src/pci_probe.c` | Bus enumeration |
-| `hostbridge/brcmstb/brcmstb.c` | Broadcom STB bridge bring-up and shutdown, config window, MDIO |
+| `hostbridge/brcmstb/brcmstb.c` | Broadcom STB bridge bring-up and shutdown, config window, MDIO, the node's interrupts |
 | `hostbridge/brcmstb/brcmstb_irq.c` | gic400 registration, the MSI demux (slot bind/mask, dispatch ISR), INTx lines |
 | `hostbridge/brcmstb/brcmstb_lib.c` | A module's resident and its seven LVOs |
 | `hostbridge/bcm2711/bcm2711.c` | BCM2711: device tree, resets (RGR1), VL805 firmware load in `HBBusReady` |
 | `hostbridge/bcm2712/bcm2712.c` | BCM2712: Emu68's nodes, reset controller and rescal, PLL for 54 MHz, UBUS remap, QoS, CLKREQ# |
-| `hostbridge/support/pci_dt.c` | `ranges`/`dma-ranges` iterator and `interrupt-map` lookup, linked into each module |
+| `hostbridge/support/pci_dt.c` | `ranges`/`dma-ranges` iterator, for the BCM2711 module |
 | `compat/src/` | The forwarders |
 
 **`pci_dev.reserved`** is repurposed as a back-pointer to the internal `pci_device` struct. Do not overwrite it.
@@ -48,6 +48,14 @@ Leave it as it is; it was not measured under USB traffic.
 a clear the Header Log keeps its old contents, as the specification allows: read it only while
 the First Error Pointer is valid. The DevSta error bits are not sticky, so they describe this
 boot only.
+
+**BCM2711 windows** (`bcm2711_describe_inbound()`, `_outbound()`): `DT_HasGuestRanges()` decides. With the flag the bridge gets the
+tree's records as they are, and emu68-common's walks give the 68k addresses; a window the bridge
+cannot make (size no power of two, PCI address no multiple of it, CPU address not 0, the MSI address
+inside) refuses the bridge. What the bridge is programmed with (`pcie->inbound`) and what the core is
+told (`pcie->reach`, the RAM in it) then differ. Without the flag the two `*_legacy()` functions do as
+2.8 did. They go when no supported Emu68 lacks the flag. The rules: `docs/devicetree-contract-proposal.md`
+of emu68-driver-stack.
 
 **BCM2712 specifics** (all in `bcm2712.c`, each with the Linux function it follows): the bridge
 is reset through the SoC's reset controller and the PHY calibration (rescal) is run even though
@@ -119,6 +127,8 @@ SFD headers are generated at build time by emu68-common's `emu68_sfd_headers()` 
   - **BAR windows**: `virt_addr` ↔ `bus_addr` are both in the BAR cache; offset arithmetic applied directly.
   - **DMA RAM (Fast RAM)**: looked up in the controller's `PCI_REGION_SYS_MEMORY` regions with `pci_virt_to_bus` / `pci_bus_to_virt`; an address outside them gives NULL.
 - Both functions return NULL when no `pci_dev` is supplied.
+- `ctrl->dma_offset` (64 bits) leads from a 68k address of RAM to its bus address. It is computed once, from the inbound window the module reports, not from the tree: on an old Emu68 the tree states the firmware's window, which the module replaces. Drivers read it as `PRM_DMAOffset`. RAM whose bus address does not fit `pci_addr_t` gets no region, so `LibLogicToPhysic` answers NULL and never a cut address.
+- `PRM_PCIToHostOffset` is openpci's: from a PCI address in the memory window to the 68k's. It has nothing to do with DMA.
 - `LibObtainPCIRegion` only searches MEM BARs; IO BARs (`bar->type == PCI_REGION_IO`) are skipped per spec: "This function can only gain access to memory mapped regions, not to IO mapped regions."
 
 ## Code Handling
@@ -131,6 +141,7 @@ SFD headers are generated at build time by emu68-common's `emu68_sfd_headers()` 
 
 ## Validation
 
+- Code changes: build, then `tests/run.sh host` (`tests/README.md`): the library's and the modules' own sources under vamos, on device trees of both kinds, and the code gates. No Amiga.
 - Small changes can be validated in this repo alone.
 - Changes to enumeration, BAR assignment, or MSI setup should be validated with both library consumers and `lspci` where possible.
 - A change to `hostbridge/brcmstb/` affects both Pis: the PI5 loads its module from `LIBS:`, the CM4 needs a new Kickstart.

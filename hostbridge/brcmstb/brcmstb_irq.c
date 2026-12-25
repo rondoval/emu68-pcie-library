@@ -144,7 +144,7 @@ static s32 brcm_pin_gic_irq(const struct brcm_pcie *pcie, ULONG source)
 {
 	ULONG pin = PCIHB_INT_PIN_NUMBER(source);
 
-	return pin >= 1 && pin <= 4 ? pcie->pin_gic_irq[pin - 1] : -1;
+	return pin >= 1 && pin <= BRCM_INTX_PINS ? pcie->pin_gic_irq[pin - 1] : -1;
 }
 
 LONG brcm_irq_add_server(struct brcm_pcie *pcie, ULONG source, struct Interrupt *isr)

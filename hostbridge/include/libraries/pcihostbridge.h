@@ -28,14 +28,16 @@
  * An outbound window is a range of PCI bus addresses the CPU can reach:
  * device BARs are placed inside it.  An inbound window is a range of CPU
  * memory a device can reach (for DMA), and the bus address it has for the
- * device.  Addresses and sizes are 64-bit, high word first.
+ * device.  A bridge has at least one, and with several the bus address minus the
+ * 68k address is the same in all: that is PRM_DMAOffset (libraries/pcie.h).
+ * Addresses and sizes are 64-bit, high word first.
  */
 struct PCIWindow
 {
     ULONG pw_Flags;      /* PCIWF_* */
     ULONG pw_BusAddr[2]; /* first PCI bus address */
     ULONG pw_CPUAddr[2]; /* the CPU (ARM physical) address it corresponds to */
-    APTR  pw_Virtual;    /* outbound: where the 68k sees the window; inbound: unused */
+    APTR  pw_Virtual;    /* the 68k address it corresponds to; NULL: outbound not mapped, inbound address 0 */
     ULONG pw_Size[2];    /* length in bytes */
 };
 

@@ -432,6 +432,26 @@ static void brcm_pcie_turn_off(struct brcm_pcie *pcie)
 		brcm_pcie_soc.bridge_reset(pcie, TRUE);
 }
 
+/* ---- device tree ---- */
+
+/* "interrupts" of a bridge's node: the first is the bridge's own, the second the MSI line */
+#define BRCM_DT_INTERRUPT_MSI 1
+
+void brcm_pcie_describe_interrupts(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node)
+{
+	pcie->msi_gic_irq = DT_GetInterrupt(DeviceTreeBase, node, BRCM_DT_INTERRUPT_MSI);
+
+	/* The bridges wire the pins alike for every device, so device 0 stands for all */
+	for (u32 pin = 1; pin <= BRCM_INTX_PINS; pin++)
+	{
+		struct dt_interrupt line;
+
+		pcie->pin_gic_irq[pin - 1] = DT_ResolvePciInterrupt(DeviceTreeBase, node, 0, pin, &line)
+										 ? DT_GetGicNumber(DeviceTreeBase, &line)
+										 : -1;
+	}
+}
+
 /* ---- attach and detach ---- */
 
 struct brcm_pcie *brcm_pcie_attach(struct ExecBase *SysBase, APTR node)

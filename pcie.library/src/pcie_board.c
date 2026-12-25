@@ -76,13 +76,28 @@ void LibReleaseCard(struct pci_dev *dev asm("a0"), struct PCIELibBase *base asm(
  * Board attribute read (openpci v3 tag API)
  * ----------------------------------------------------------------------- */
 
+/**
+ * pcie_mem_window_offset() - Find what leads from a PCI address in the memory window to the 68k's.
+ * @mem_window: the window, where the BARs are; NULL for none.
+ *
+ * That is the meaning openpci gives PRM_PCIToHostOffset, and it is good for
+ * that window alone.  The offset of DMA addresses is PRM_DMAOffset.
+ *
+ * Return: what to add, modulo 2^32; 0 without a window.
+ */
+static ULONG pcie_mem_window_offset(const struct pci_region *mem_window)
+{
+    return mem_window ? (ULONG)mem_window->virt_start - (ULONG)mem_window->bus_start : 0u;
+}
+
 ULONG LibGetBoardAttrsA(struct pci_dev *dev asm("a0"), struct TagItem *tags asm("a1"), struct PCIELibBase *base asm("a6"))
 {
     struct ExecBase *SysBase = base->sysBase;
     if (!dev || !tags) return 0;
 
     struct pci_device *idev = pcie_dev_from_openpci(dev);
-    const struct pci_region *mem_window = pci_get_controller(idev->bus)->pci_mem; /* where the device's memory BARs are */
+    const struct pci_controller *ctrl = pci_get_controller(idev->bus);
+    const struct pci_region *mem_window = ctrl->pci_mem; /* where the device's memory BARs are */
     ULONG count = 0;
 
     ObtainSemaphore(&base->semaphore);
@@ -110,7 +125,8 @@ ULONG LibGetBoardAttrsA(struct pci_dev *dev asm("a0"), struct TagItem *tags asm(
         case PRM_InterruptLine:   *dest = (ULONG)idev->intx.pin_routed;               ++count; break;
         case PRM_InterruptPin:    *dest = (ULONG)idev->intx.pin;                      ++count; break;
         case PRM_LegacyIOSpace:   *dest = (ULONG)dev->legacy_io;                      ++count; break;
-        case PRM_PCIToHostOffset: *dest = 0;                                          ++count; break;
+        case PRM_PCIToHostOffset: *dest = pcie_mem_window_offset(mem_window);         ++count; break;
+        case PRM_DMAOffset:       *(bus_addr_t *)tag->ti_Data = ctrl->dma_offset;     ++count; break;
         case PRM_ROM_Address:     *dest = (ULONG)dev->rom_address;                    ++count; break;
         case PRM_ROM_Size:        *dest = (ULONG)dev->rom_size;                       ++count; break;
         case PRM_ROM_Flags: {
@@ -127,7 +143,7 @@ ULONG LibGetBoardAttrsA(struct pci_dev *dev asm("a0"), struct TagItem *tags asm(
              * A bridge may have one window for all functions, so the pointer
              * holds only until the library's next configuration access.
              */
-            *dest = (ULONG)pci_host_map_config(pci_get_controller(idev->bus), pci_get_bdf(idev));
+            *dest = (ULONG)pci_host_map_config(ctrl, pci_get_bdf(idev));
             ++count; break;
 
         case PRM_BoardOwner:

@@ -94,20 +94,4 @@ BOOL dt_pci_ranges_open(APTR DeviceTreeBase, APTR node, const char *propname, st
  */
 BOOL dt_pci_ranges_next(struct dt_pci_ranges *it, struct dt_pci_range *r);
 
-/**
- * dt_pci_pin_interrupt() - the GIC interrupt an interrupt pin is wired to
- * @DeviceTreeBase: devicetree.resource
- * @node:           The host bridge's node
- * @devfn:          Root-bus device the pin arrives from (device << 3 | function)
- * @pin:            1 = INTA .. 4 = INTD
- *
- * Looks (@devfn, @pin) up in the node's "interrupt-map", applying
- * "interrupt-map-mask" to both first, as the binding says.  Only a shared
- * peripheral interrupt of a GIC is understood as the parent interrupt.
- *
- * Return: the absolute GIC interrupt number (SPI + 32, as DT_GetInterrupt()
- * counts), or -1 when the map has no entry for the pin.
- */
-s32 dt_pci_pin_interrupt(APTR DeviceTreeBase, APTR node, u32 devfn, u32 pin);
-
 #endif /* _PCI_DT_H */

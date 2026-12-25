@@ -24,7 +24,6 @@
 
 #include <brcmstb.h>
 #include <bcm2712_regs.h>
-#include <pci_dt.h>
 #include <bits.h>
 #include <debug.h>
 #include <devtree.h>
@@ -270,10 +269,7 @@ static s32 bcm2712_describe(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR no
 			pcie->soc.qos_map[i] = map[i];
 	}
 
-	/* "interrupts": the first is the bridge's own, the second the MSI line */
-	pcie->msi_gic_irq = DT_GetInterrupt(DeviceTreeBase, node, 1);
-	for (u32 pin = 1; pin <= 4; pin++)
-		pcie->pin_gic_irq[pin - 1] = dt_pci_pin_interrupt(DeviceTreeBase, node, 0, pin);
+	brcm_pcie_describe_interrupts(pcie, DeviceTreeBase, node);
 
 	bcm2712_describe_resets(pcie, DeviceTreeBase, node);
 

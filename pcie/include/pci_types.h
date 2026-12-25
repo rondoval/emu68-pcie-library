@@ -50,6 +50,7 @@ typedef u64 pci_size_t;
 typedef u32 pci_addr_t;
 typedef u32 pci_size_t;
 #endif
+#define PCI_ADDR_MAX ((u64)~(pci_addr_t)0) /* the highest bus address the library handles */
 
 #ifdef CONFIG_PHYS_64BIT
 typedef u64 phys_addr_t;
@@ -140,6 +141,7 @@ struct pci_controller
 
 	u32 region_count;			/* number of entries in the regions array */
 	struct pci_region *regions; /* the bridge's outbound windows, then the system memory its inbound windows cover */
+	bus_addr_t dma_offset;		/* what a device adds to a 68k address to reach that memory; may wrap */
 
 	struct pci_region *pci_io;		 /* pointer into regions[] for the I/O window (or NULL) */
 	struct pci_region *pci_mem;		 /* pointer into regions[] for the non-prefetchable memory window (or NULL) */
