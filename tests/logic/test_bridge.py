@@ -12,8 +12,8 @@ CM4 = "/scb/pcie@7d500000"
 PI5 = "/axi/pcie@1000110000"
 
 GIB = 1 << 30
-OUTBOUND = (0xC0000000, 0x6_00000000, 0xFA000000, 0x04000000)      # PCI, CPU, 68k, size
-RAM, RAM_SIZE = 0x01000000, 0x78800000                              # the CM4's RAM, as cm4-guest states it
+PCI, HOST, SIZE = 0xC0000000, 0x6_00000000, 0x04000000              # the CM4's outbound window
+RAM, RAM_SIZE = 0x01000000, 0x77800000                              # the CM4's RAM, as cm4-guest states it
 
 
 @pytest.fixture
@@ -35,16 +35,16 @@ def pins(step: dict[str, str]) -> list[int]:
     return [int(step[f"pin.{pin}"]) for pin in range(1, 5)]
 
 
-@pytest.mark.parametrize("tree, registers, inbound", [
-    ("cm4", 0xF7500000, (0, 0, 0, 2 * GIB)),
-    ("cm4-guest", 0xF4D00000, (RAM, RAM, RAM, RAM_SIZE)),
+@pytest.mark.parametrize("tree, registers, memory, inbound", [
+    ("cm4", 0xF7500000, 0xFA000000, (0, 0, 0, 2 * GIB)),
+    ("cm4-guest", 0xFD500000, 0xF8000000, (RAM, RAM, RAM, RAM_SIZE)),
 ])
-def test_the_cm4_s_bridge_is_set_up_alike_on_both_forms_of_the_tree(bridge, tree, registers, inbound):
-    """Only where the registers are differs, and that the new tree says which part of the window is RAM."""
+def test_the_cm4_s_bridge_is_set_up_alike_on_both_forms_of_the_tree(bridge, tree, registers, memory, inbound):
+    """Only where the registers and the PCI memory are differs, and that the new tree says which part of the window is RAM."""
     step = bridge(tree, f"describe={CM4}")
     assert step["found"] == "yes"
     assert int(step["registers"], 16) == registers
-    assert window(step, "outbound.0") == OUTBOUND and "outbound.1" not in step
+    assert window(step, "outbound.0") == (PCI, HOST, memory, SIZE) and "outbound.1" not in step
     assert window(step, "programmed")[:2] + window(step, "programmed")[3:] == (0, 0, 2 * GIB)
     assert window(step, "inbound.0") == inbound and "inbound.1" not in step
     assert (int(step["msi"]), pins(step)) == (180, [175, 176, 177, 178])
