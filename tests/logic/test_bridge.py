@@ -61,6 +61,14 @@ def test_both_chips_interrupts_are_found(bridge, tree, node, msi, intx):
     assert (int(step["msi"]), pins(step)) == (msi, intx)
 
 
+@pytest.mark.parametrize("tree", ["pi5", "pi5-guest"])
+def test_the_pi5_s_resets_are_found_on_both_forms_of_the_tree(logic_program, blobs, tree):
+    """The calibration block and the reset controller are on /soc. The bridge's line is 43, bit 11 of the second bank."""
+    step = logic_program("LogicBridge2712").run(f"tree=TREES:{tree}.dtb", f"resets={PI5}",
+                                                volumes={"TREES": blobs}).steps()[-1]
+    assert [int(step[name], 16) for name in ("rescal", "bank", "bit")] == [0xF6119500, 0xF7504318 + 0x18, 1 << 11]
+
+
 def test_without_the_flag_the_window_stops_at_2_gib(bridge):
     """The firmware's window is as large as the board's RAM; the 68k has none beyond 2 GiB, and the outbound window
     and the address of the MSI messages lie above."""

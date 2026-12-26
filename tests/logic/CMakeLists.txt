@@ -15,6 +15,17 @@ emu68_logic_program(LogicBridge
     LIBRARIES GIC400::gic400_headers
     OPTIONS ${PCIE_TEST_WARNINGS})
 
+# LogicBridge2712: the registers outside the bridge that the BCM2712's module finds in the tree.
+emu68_logic_program(LogicBridge2712
+    SOURCES bridge2712.c ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb.c
+            ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb_irq.c ${PROJECT_SOURCE_DIR}/hostbridge/support/pci_dt.c
+    INCLUDES ${PROJECT_SOURCE_DIR}
+             ${PROJECT_SOURCE_DIR}/hostbridge/bcm2712 ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb
+             ${PROJECT_SOURCE_DIR}/hostbridge/support ${PROJECT_SOURCE_DIR}/hostbridge/include
+             ${PROJECT_SOURCE_DIR}/pcie.library/include ${PCIE_GENERATED_INCLUDE_DIR}
+    LIBRARIES GIC400::gic400_headers
+    OPTIONS ${PCIE_TEST_WARNINGS})
+
 # LogicCore: pcie.library's search for bridges, its regions, tags and address translation.
 file(GLOB pcie_core_sources CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/pcie/src/*.c)
 emu68_logic_program(LogicCore
@@ -28,6 +39,6 @@ emu68_logic_program(LogicCore
 target_include_directories(LogicCore SYSTEM PRIVATE
     ${PROJECT_SOURCE_DIR}/pcie/include ${PROJECT_SOURCE_DIR}/pcie.library/include)
 
-foreach(program LogicBridge LogicCore)
+foreach(program LogicBridge LogicBridge2712 LogicCore)
     add_dependencies(${program} pcie_library_sfd_headers)
 endforeach()

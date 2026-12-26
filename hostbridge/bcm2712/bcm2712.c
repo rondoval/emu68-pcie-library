@@ -46,7 +46,9 @@ static inline void *brcm_reg(const struct brcm_pcie *pcie, u32 offset)
  *
  *   <CPU address (two cells)> <68k address> <size>
  *
- * The 68k address of a CPU address, or NULL when no span holds it.
+ * The 68k address of a CPU address, or NULL when no span holds it.  With
+ * "guest-ranges" the bus's "ranges" lead to a 68k address already, which is
+ * below 4 GiB and is returned as it is.
  */
 #define EMU68_MMIO_NODE "/emu68/bcm2712-mmio"
 #define EMU68_MMIO_CELLS 4
@@ -54,6 +56,9 @@ static inline void *brcm_reg(const struct brcm_pcie *pcie, u32 offset)
 
 static u8 *bcm2712_cpu_to_68k(APTR DeviceTreeBase, u64 cpu_addr)
 {
+	if (u64_hi32(cpu_addr) == 0)
+		return (u8 *)u64_lo32(cpu_addr);
+
 	APTR mmio = DT_OpenKey((CONST_STRPTR)EMU68_MMIO_NODE);
 	u8 *virt = NULL;
 
