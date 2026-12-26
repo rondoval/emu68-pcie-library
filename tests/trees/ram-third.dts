@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * ram-third.dts - no board: the CM4 with three ranges on the bridge's bus. The first is not the RAM, the second
+ * has the RAM behind the bridge's inbound window, and only the third has it inside.
+ */
+/include/ "cm4-guest.dts"
+
+/ {
+	scb {   /* #address-cells = <2>, #size-cells = <2> */
+		dma-ranges = <0x0 0x00000000  0x0 0x80000000  0x0 0x01000000>,
+		             <0x1 0x01000000  0x0 0x01000000  0x0 0x77800000>,
+		             <0x0 0x01000000  0x0 0x01000000  0x0 0x77800000>;
+	};
+};

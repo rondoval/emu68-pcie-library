@@ -82,6 +82,13 @@ def test_ram_at_another_host_address_keeps_its_68k_address_and_ends_with_the_win
     assert window(step, "inbound.0") == (RAM + GIB, RAM + GIB, RAM, 2 * GIB - (RAM + GIB))
 
 
+def test_the_range_that_has_the_ram_inside_the_window_counts(bridge):
+    """The two before it are not the RAM, and the RAM out of the window's reach."""
+    step = bridge("ram-third", f"describe={CM4}")
+    assert step["found"] == "yes"
+    assert window(step, "inbound.0") == (RAM, RAM, RAM, RAM_SIZE)
+
+
 @pytest.mark.parametrize("tree", ["window-size", "window-empty", "window-misaligned", "window-host-address",
                                   "window-over-msi", "ram-outside", "no-outbound"])
 def test_a_tree_the_bridge_cannot_follow_is_refused(bridge, tree):

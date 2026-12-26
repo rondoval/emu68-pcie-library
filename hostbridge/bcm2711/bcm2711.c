@@ -106,6 +106,33 @@ static BOOL bcm2711_inbound_is_possible(const struct dt_pci_range *dma)
 }
 
 /**
+ * bcm2711_find_ram() - Find the RAM in the inbound window, as the bus above the bridge has it.
+ * @DeviceTreeBase: devicetree.resource.
+ * @node: The bridge's node.
+ * @window_size: The size of the inbound window, which starts at CPU address 0.
+ * @ram: Receives the 68k addresses of the RAM, and the offset to its CPU addresses.
+ *
+ * The bus can have several ranges of 68k addresses. The one with the first byte of /memory is the RAM.
+ *
+ * Return: TRUE; FALSE if no range has the RAM at CPU addresses that begin in the window.
+ */
+static BOOL bcm2711_find_ram(APTR DeviceTreeBase, APTR node, u64 window_size, struct dt_dma_window *ram)
+{
+	APTR memory = DT_OpenKey((CONST_STRPTR) "/memory");
+	const u32 address = (u32)DT_GetBaseAddressVirtual(DeviceTreeBase, memory, 0);
+	DT_CloseKey(memory);
+
+	if (address == 0)
+		return FALSE;
+	for (u32 index = 0; DT_GetDmaWindow(DeviceTreeBase, node, index, ram); index++)
+	{
+		if (address >= ram->start && address < ram->end && ram->start + ram->offset < window_size)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/**
  * bcm2711_inbound_from_tree() - Take the inbound window from a tree with "guest-ranges".
  * @pcie: The bridge; its inbound window, and what pcie.library is told of it, are set.
  * @DeviceTreeBase: devicetree.resource.
@@ -142,22 +169,14 @@ static s32 bcm2711_inbound_from_tree(struct brcm_pcie *pcie, APTR DeviceTreeBase
 		return -EINVAL;
 	}
 
-	/* Ask the buses above the bridge about one byte of RAM, the first in /memory.  The answer is the whole block
-	 * of RAM around it that they map alike: [ram.start, ram.end) in 68k addresses, and ram.offset, which added
-	 * to one gives the CPU address.  A tree with "guest-ranges" has one such block for all of the RAM. */
-	APTR memory = DT_OpenKey((CONST_STRPTR) "/memory");
-	const u32 ram_address = (u32)DT_GetBaseAddressVirtual(DeviceTreeBase, memory, 0);
-	DT_CloseKey(memory);
 	struct dt_dma_window ram;
-	if (ram_address == 0 || !DT_GetDmaWindow(DeviceTreeBase, node, ram_address, 1, &ram))
+	if (!bcm2711_find_ram(DeviceTreeBase, node, dma->size, &ram))
 		return -EINVAL;
 
 	/* Cut the block to the bridge's window.  The window starts at CPU address 0 (bcm2711_inbound_is_possible()),
 	 * so the block's CPU address is also its distance from the window's start, and only its end can stick out. */
 	const u64 start = ram.start + ram.offset;
 	u64 size = ram.end - ram.start;
-	if (start >= dma->size)
-		return -EINVAL;
 	if (size > dma->size - start)
 		size = dma->size - start;
 
