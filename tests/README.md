@@ -18,9 +18,10 @@ from the stack's install tree, so build this component first, from the root of t
 | Part | What it covers |
 |---|---|
 | `logic/bridge.c`, `test_bridge.py` | `LogicBridge`: the windows and interrupts the BCM2711 module reads from its node, and the interrupts of the BCM2712's |
-| `logic/bridge2712.c`, `test_bridge.py` | `LogicBridge2712`: where the BCM2712 module finds the PHYs' calibration block and the bridge's reset line |
+| `logic/bridge2712.c`, `test_bridge.py` | `LogicBridge2712`: what the BCM2712 module reads from its node (registers, resets, windows, the slot's power switch), and which machines it refuses |
+| `logic/describe.c`, `describe.h` | The steps both programs share: a bridge's windows as text |
 | `logic/core.c`, `test_core.py` | `LogicCore`: which nodes are offered to a module, the regions made of a bridge's windows, `PRM_DMAOffset`, `PRM_DMAWindow` and `PRM_PCIToHostOffset`, the RAM the library's own DMA pool keeps, address translation |
-| `trees/` | Trees nobody has: each is emu68-common's `cm4-guest`, or `cm4`, with one thing changed, as its first comment says |
+| `trees/` | Trees nobody has: each is emu68-common's `cm4-guest`, `cm4` or `pi5-guest` with one thing changed, as its first comment says |
 | `gates/` | Kernel-doc and complexity of the two programs; no peripheral address written into the component's source |
 
 **The trees** `cm4` and `pi5` are dumps of real machines, in the form today's Emu68 gives them. `cm4-guest`

@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * pi5-no-dma.dts - no board: the Pi 5 with "guest-ranges", where the bus above the port shows it no RAM.
+ */
+/include/ "pi5-guest.dts"
+
+/ {
+	axi {
+		/delete-property/ dma-ranges;
+	};
+};

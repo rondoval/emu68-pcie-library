@@ -6,20 +6,22 @@ find_package(GIC400 1.3 CONFIG REQUIRED)
 
 # LogicBridge: what the BCM2711's module, and the code both modules share, read from the tree.
 emu68_logic_program(LogicBridge
-    SOURCES bridge.c ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb.c
-            ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb_irq.c ${PROJECT_SOURCE_DIR}/hostbridge/support/pci_dt.c
-    INCLUDES ${PROJECT_SOURCE_DIR}
+    SOURCES bridge.c describe.c ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb.c
+            ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb_irq.c
+            ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb_windows.c ${PROJECT_SOURCE_DIR}/hostbridge/support/pci_dt.c
+    INCLUDES ${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}
              ${PROJECT_SOURCE_DIR}/hostbridge/bcm2711 ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb
              ${PROJECT_SOURCE_DIR}/hostbridge/support ${PROJECT_SOURCE_DIR}/hostbridge/include
              ${PROJECT_SOURCE_DIR}/pcie.library/include ${PCIE_GENERATED_INCLUDE_DIR}
     LIBRARIES GIC400::gic400_headers
     OPTIONS ${PCIE_TEST_WARNINGS})
 
-# LogicBridge2712: the registers outside the bridge that the BCM2712's module finds in the tree.
+# LogicBridge2712: what the BCM2712's module reads from the tree.
 emu68_logic_program(LogicBridge2712
-    SOURCES bridge2712.c ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb.c
-            ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb_irq.c ${PROJECT_SOURCE_DIR}/hostbridge/support/pci_dt.c
-    INCLUDES ${PROJECT_SOURCE_DIR}
+    SOURCES bridge2712.c describe.c ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb.c
+            ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb_irq.c
+            ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb/brcmstb_windows.c ${PROJECT_SOURCE_DIR}/hostbridge/support/pci_dt.c
+    INCLUDES ${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}
              ${PROJECT_SOURCE_DIR}/hostbridge/bcm2712 ${PROJECT_SOURCE_DIR}/hostbridge/brcmstb
              ${PROJECT_SOURCE_DIR}/hostbridge/support ${PROJECT_SOURCE_DIR}/hostbridge/include
              ${PROJECT_SOURCE_DIR}/pcie.library/include ${PCIE_GENERATED_INCLUDE_DIR}

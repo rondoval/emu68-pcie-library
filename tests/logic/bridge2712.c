@@ -1,81 +1,112 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * bridge2712.c - the logic tier's program for what only the BCM2712's host
- * bridge module reads from the device tree (tests/README.md). A program of its
- * own, because each module defines brcm_pcie_soc. No register is touched.
+ * bridge2712.c - the logic tier's program for what the BCM2712's host bridge
+ * module reads from the device tree (tests/README.md). A program of its own,
+ * because each module defines brcm_pcie_soc.
  *
  *     LogicBridge2712 tree=<file> <step>...
  *
- *     tree=<file>    the blob to serve. Always the first step.
- *     resets=<path>  bcm2712_describe_resets() of the node: the 68k addresses of
- *                    the calibration block and of the reset controller's bank,
- *                    and the bridge's bit there
+ * The steps of describe.h, and:
+ *
+ *     register=<address>,<value>  what a register outside the bridge reads as; any other
+ *                                 reads as 0. Before describe=
+ *     details                     what the last describe= found that only this module has:
+ *                                 the calibration block, the reset controller's bank and the
+ *                                 bridge's bit there, what drives the slot's power, the lanes
  */
 
-#include "hostbridge/bcm2712/bcm2712.c"
+#include <exec/types.h>
+#include <iomem.h>
 
 #include <emu68test/kv.h>
 #include <emu68test/logic.h>
 
-static struct Library *DeviceTreeBase; /* the served tree, NULL before tree= */
+#include "describe.h"
+
+#define REGISTERS_MAX 4u /* the slot's power needs three */
+
+/* The registers register= made. */
+static struct
+{
+    ULONG address;
+    ULONG value;
+} registers[REGISTERS_MAX];
+static ULONG registerCount;
 
 /**
- * step_tree() - Serve a blob.
- * @context: unused.
- * @prefix: the step's prefix.
- * @operands: the file.
+ * test_read32() - Read a register of the test's.
+ * @address: its address.
  *
- * Return: FALSE for a file that is no tree.
+ * Return: its value, 0 for one the test did not make.
  */
-static BOOL step_tree(void *context, const char *prefix, const char *operands)
+static u32 test_read32(const void *address)
 {
-    (void)context;
-    (void)prefix;
-    DeviceTreeBase = operands != NULL ? logic_devicetree_file(operands) : NULL;
-    return DeviceTreeBase != NULL;
+    for (ULONG i = 0; i < registerCount; i++)
+    {
+        if (registers[i].address == (ULONG)address)
+            return registers[i].value;
+    }
+    return 0;
 }
 
+/* Nothing answers at the RP1's registers here, and describe() reads three of them */
+#undef mmio_read32
+#define mmio_read32(address) test_read32(address)
+#include "hostbridge/bcm2712/bcm2712.c"
+
 /**
- * step_resets() - Look up a node's resets, and print where they are.
+ * step_register() - Make a register.
  * @context: unused.
- * @prefix: the step's prefix.
- * @operands: the node's path.
+ * @prefix: unused.
+ * @operands: its address and its value.
  *
- * Return: FALSE without a tree or a node there.
+ * Return: FALSE for other operands, or for one too many.
  */
-static BOOL step_resets(void *context, const char *prefix, const char *operands)
+static BOOL step_register(void *context, const char *prefix, const char *operands)
 {
-    static struct brcm_pcie pcie;
-    APTR node = DeviceTreeBase != NULL && operands != NULL ? DT_OpenKey((CONST_STRPTR)operands) : NULL;
-    char key[LOGIC_KEY_TEXT];
+    ULONG numbers[2];
 
     (void)context;
-    if (node == NULL)
+    (void)prefix;
+    if (registerCount == REGISTERS_MAX || !logic_numbers(operands, numbers, LOGIC_COUNT_OF(numbers)))
         return FALSE;
-    bcm2712_describe_resets(&pcie, DeviceTreeBase, node);
-    logic_key(key, prefix, ".rescal");
-    kv_hex(key, (ULONG)pcie.soc.rescal);
-    logic_key(key, prefix, ".bank");
-    kv_hex(key, (ULONG)pcie.soc.bridge_reset);
-    logic_key(key, prefix, ".bit");
-    kv_hex(key, pcie.soc.bridge_reset_bit);
+    registers[registerCount].address = numbers[0];
+    registers[registerCount].value = numbers[1];
+    registerCount++;
     return TRUE;
 }
 
 /**
- * print_state() - After each step: nothing, the steps print what they found.
+ * step_details() - Print what only this module finds.
  * @context: unused.
  * @prefix: the step's prefix.
+ * @operands: none.
+ *
+ * Return: FALSE with operands.
  */
-static void print_state(const void *context, const char *prefix)
+static BOOL step_details(void *context, const char *prefix, const char *operands)
 {
+    const struct brcm_soc *soc = &described()->soc;
+
     (void)context;
-    (void)prefix;
+    if (operands != NULL)
+        return FALSE;
+    logic_print_number(prefix, ".rescal", (ULONG)soc->rescal);
+    logic_print_number(prefix, ".bank", (ULONG)soc->bridge_reset);
+    logic_print_number(prefix, ".bit", soc->bridge_reset_bit);
+    logic_print_number(prefix, ".slot_power", (ULONG)soc->slot_power);
+    logic_print_number(prefix, ".lanes", soc->num_lanes);
+    logic_print_number(prefix, ".generation", described()->gen);
+    return TRUE;
 }
 
 static const struct LogicStep steps[] = {
+    {"version", step_version},
     {"tree", step_tree},
-    {"resets", step_resets},
+    {"describe", step_describe},
+    {"interrupts", step_interrupts},
+    {"register", step_register},
+    {"details", step_details},
 };
 
 static const struct LogicProgram program = {"bridge2712", steps, LOGIC_COUNT_OF(steps), print_state};

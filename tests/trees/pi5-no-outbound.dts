@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * pi5-no-outbound.dts - no board: the Pi 5 with "guest-ranges", whose outbound window no bus above maps.
+ */
+/include/ "pi5-guest.dts"
+
+/ {
+	axi {
+		pcie@1000110000 {       /* #address-cells = <3>, #size-cells = <2> */
+			ranges = <0x02000000 0x0 0xc0000000  0x1c 0x00000000  0x0 0x30000000>;
+		};
+	};
+};

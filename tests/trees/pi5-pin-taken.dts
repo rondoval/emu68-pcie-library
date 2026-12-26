@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * pi5-pin-taken.dts - no board: the Pi 5 with "guest-ranges", where the pin that switches the slot's power is taken.
+ */
+/include/ "pi5-guest.dts"
+
+/ {
+	axi {
+		pcie@1000120000 {
+			rp1 {
+				gpio@d0000 {
+					gpio-reserved-ranges = <0 30>, <45 1>;
+				};
+			};
+		};
+	};
+};

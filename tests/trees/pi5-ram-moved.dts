@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * pi5-ram-moved.dts - no board: the Pi 5 with "guest-ranges", with the RAM 1 GiB higher on /axi than for the 68k.
+ */
+/include/ "pi5-guest.dts"
+
+/ {
+	axi {   /* #address-cells = <2>, #size-cells = <2> */
+		dma-ranges = <0x0 0x41000000  0x0 0x01000000  0x0 0x77000000>;
+	};
+};

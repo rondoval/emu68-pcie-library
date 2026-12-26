@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * pi5-window-host-address.dts - no board: the Pi 5 with "guest-ranges", with an inbound window that does not start at CPU address 0.
+ */
+/include/ "pi5-guest.dts"
+
+/ {
+	axi {
+		pcie@1000110000 {       /* #address-cells = <3>, #size-cells = <2> */
+			dma-ranges = <0x03000000 0x0 0x00000000  0x00 0x80000000  0x0 0x80000000>;
+		};
+	};
+};
