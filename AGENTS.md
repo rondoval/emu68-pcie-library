@@ -7,7 +7,7 @@
 - `<name>.hostbridge`: one module per SoC's PCIe host bridge (`bcm2711-pcie`, `bcm2712-pcie`), an AmigaOS library with the seven calls of `sfd/pcihostbridge.sfd`. `pcie.library` is its only caller.
 - `bcmpcie.library` (the library's name before 3.0) and `openpci.library`: forwarders, one jump per LVO; new code opens `pcie.library`.
 
-**Finding the bridge** (`pcie.library/src/pcie_main.c`, first `LibOpen`): every device-tree node with `device_type = "pci"` whose `status` leaves it to drivers (`DT_IsAvailable()`: neither disabled nor reserved; what is below such a bridge is skipped with it); for each of its `compatible` strings, less the vendor prefix, `OpenLibrary("<name>.hostbridge")` and `HBAttach(node)`. A module returns NULL for a node it does not drive. The bcm2712 module takes only the alias `pcie1` and needs `/emu68/bcm2712-pcie1`; the RP1's bridge (pcie2) is Emu68's and is never touched. A new Emu68 marks it reserved.
+**Finding the bridge** (`pcie.library/src/pcie_main.c`, first `LibOpen`): every device-tree node with `device_type = "pci"` whose `status` leaves it to drivers (`DT_IsAvailable()`: neither disabled nor reserved; what is below such a bridge is skipped with it); for each of its `compatible` strings, less the vendor prefix, `OpenLibrary("<name>.hostbridge")` and `HBAttach(node)`. A module returns NULL for a node it does not drive. The RP1's bridge on a Pi 5 (pcie2) is Emu68's, which marks it reserved. The bcm2712 module takes any other `brcm,bcm2712-pcie` it is offered, needs `devicetree.resource` 2.0 and a tree with `guest-ranges`, and returns NULL without them.
 
 **The contract** (`hostbridge/include/libraries/pcihostbridge.h`): `struct PCIHostBridge` describes the bridge as data (outbound and inbound windows, bus range, MSI address and data base, number of message slots). An inbound window is the RAM a device reaches, with its 68k address in `pw_Virtual`; there is at least one, all at one offset. Configuration access is one call, `HBMapConfig()`, which returns a pointer the core reads and writes itself, valid until the next call, under `base->semaphore`. Interrupt sources are numbers: `PCIHB_INT_MSG(slot)` and `PCIHB_INT_PIN(devfn, pin)`. The core keeps what is PCI (pin swizzle, slot pool, MSI/MSI-X capability programming, which server serves which vector); the module keeps what is the bridge's (GIC lines, gic400, the demux interrupt). The core's wrappers are in `pcie/include/pci_host.h`; nothing else in the core may include a module header.
 
@@ -26,10 +26,11 @@
 | `pcie/src/pcie_msi.c`, `pcie_msix.c`, `pci_int.c` | One interrupt type each: probe-time discovery and device programming |
 | `pcie/src/pci_probe.c` | Bus enumeration |
 | `hostbridge/brcmstb/brcmstb.c` | Broadcom STB bridge bring-up and shutdown, config window, MDIO, the node's interrupts |
+| `hostbridge/brcmstb/brcmstb_windows.c` | The windows of a node with `guest-ranges`: the inbound one from the DMA walk, the outbound ones from `ranges` |
 | `hostbridge/brcmstb/brcmstb_irq.c` | gic400 registration, the MSI demux (slot bind/mask, dispatch ISR), INTx lines |
 | `hostbridge/brcmstb/brcmstb_lib.c` | A module's resident and its seven LVOs |
 | `hostbridge/bcm2711/bcm2711.c` | BCM2711: device tree, resets (RGR1), VL805 firmware load in `HBBusReady` |
-| `hostbridge/bcm2712/bcm2712.c` | BCM2712: Emu68's nodes, reset controller and rescal, PLL for 54 MHz, UBUS remap, QoS, CLKREQ# |
+| `hostbridge/bcm2712/bcm2712.c` | BCM2712: device tree (the resource's 2.0 calls), reset controller and rescal, PLL for 54 MHz, UBUS remap, QoS, CLKREQ# |
 | `hostbridge/support/pci_dt.c` | `ranges`/`dma-ranges` iterator, for the BCM2711 module |
 | `compat/src/` | The forwarders |
 
@@ -67,8 +68,9 @@ slot is not an error there: the root port stays enumerated, PERST# asserted. Bef
 as empty its power is switched off and on once and the link started again
 (`slot_power_cycle`): a drive left powered with PERST# asserted for more than 15 to 30 s stops
 answering, and AmigaOS starts later than that. The power enable is RP1 GPIO 28, written through
-the RP1's atomic set/clear aliases, on the Pi 5 board only and only if the bootloader left the
-pin as an output that is on.
+the RP1's atomic set/clear aliases, on the Pi 5 board only, only if the tree does not mark the pin as
+taken, and only if the bootloader left it as an output that is on. The board's tree does not name
+the pin; that is the one fact about the board in the module.
 
 **Reading registers without a build:** ARexx `IMPORT()` on the Amiga reads them directly. On the
 Pi 4, root complex registers at 0xF7500000 (little-endian); a device's configuration space through the

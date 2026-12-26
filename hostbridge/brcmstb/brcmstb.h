@@ -7,7 +7,7 @@
  * collected in a struct brcm_pcie_cfg, one per module (the SoC file defines
  * brcm_pcie_soc, and brcm_soc.h beside it its per-bridge state, so these
  * sources are compiled once for each module): a few register offsets and values, and the steps that are
- * done differently, as functions.  brcmstb.c runs the bring-up in the order
+ * done differently, as functions.  brcmstb_windows.c reads the windows from the device tree; brcmstb.c runs the bring-up in the order
  * of Linux's drivers/pci/controller/pcie-brcmstb.c and calls them at their
  * place in it; brcmstb_irq.c is the interrupt side; brcmstb_lib.c makes the
  * whole a host bridge module (libraries/pcihostbridge.h).
@@ -95,7 +95,7 @@ struct brcm_pcie
 	s32 pin_gic_irq[BRCM_INTX_PINS]; /* GIC interrupt of INTA..INTD, -1 if not wired */
 	struct PCIWindow outbound[BRCM_NUM_PCIE_OUT_WINS]; /* hb.hb_Outbound */
 	struct PCIWindow inbound; /* the one inbound window this stack uses, as the bridge is programmed */
-	struct PCIWindow reach;	  /* the 68k's RAM in it, where describe() made hb.hb_Inbound point here */
+	struct PCIWindow reach;	  /* the 68k's RAM in it, where brcm_pcie_set_inbound() made hb.hb_Inbound point here */
 	struct brcm_soc soc; /* the SoC file's own */
 
 	/* Running state */
@@ -144,6 +144,81 @@ APTR brcm_pcie_map_config(struct brcm_pcie *pcie, ULONG bus, ULONG devfn);
  * @node:           The bridge's node
  */
 void brcm_pcie_describe_interrupts(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node);
+
+/* ---- brcmstb_windows.c: the windows, from a tree with "guest-ranges" ---- */
+
+struct dt_pci_range;  /* pci_dt.h: a record of "ranges" or "dma-ranges" */
+struct dt_dma_window; /* devtree.h */
+
+/**
+ * brcm_find_ram_fn - find the RAM in the inbound window, as the bus above the bridge has it
+ * @DeviceTreeBase: devicetree.resource
+ * @node:           The bridge's node
+ * @window_size:    The size of the inbound window, which starts at CPU address 0
+ * @ram:            Receives the 68k addresses of the RAM, and the offset to its CPU addresses
+ *
+ * The bus can have several ranges of 68k addresses.  The one with the first
+ * byte of /memory is the RAM.
+ *
+ * Return: TRUE; FALSE if no range has the RAM at CPU addresses that begin in the window.
+ */
+typedef BOOL (*brcm_find_ram_fn)(APTR DeviceTreeBase, APTR node, u64 window_size, struct dt_dma_window *ram);
+
+/**
+ * brcm_translate_fn - find the 68k address of an outbound window
+ * @DeviceTreeBase: devicetree.resource
+ * @node:           The bridge's node
+ * @range:          The window's record of "ranges"
+ *
+ * Return: the address; NULL when the 68k does not reach the window.
+ */
+typedef u8 *(*brcm_translate_fn)(APTR DeviceTreeBase, APTR node, const struct dt_pci_range *range);
+
+/**
+ * brcm_pcie_set_inbound() - take the inbound window from a tree with "guest-ranges"
+ * @pcie:           The bridge; its inbound window, and what pcie.library is told of it, are set
+ * @DeviceTreeBase: devicetree.resource
+ * @node:           The bridge's node
+ * @dma:            The first record of "dma-ranges"
+ * @find_ram:       How the module finds the RAM
+ *
+ * One byte of RAM has three addresses here:
+ *
+ *   68k address  what a driver has in hand
+ *   CPU address  what the bridge puts on the bus it hangs on (/scb on a CM4,
+ *                /axi on a Pi 5); the "dma-ranges" of that bus and those above
+ *                lead there from the 68k address
+ *   PCI address  what a device behind the bridge uses; @dma, the bridge's own
+ *                record, leads there from the CPU address
+ *
+ * On a CM4 and a Pi 5 the three are equal.  The code does not count on it.
+ *
+ * Two windows come out.  pcie->inbound is what the bridge is programmed with:
+ * the record as it is, 0 to 2 GiB on both.  It is larger than the RAM, as its
+ * size has to be a power of two.  pcie->reach is the part of it that is the
+ * 68k's RAM, for example 0x01000000 to 0x79800000.  That is what pcie.library
+ * gets, to tell which buffers a device reaches.
+ *
+ * Return: 0, or -EINVAL when the bridge cannot make the window or no RAM is
+ * reached through it.
+ */
+s32 brcm_pcie_set_inbound(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node, const struct dt_pci_range *dma,
+						  brcm_find_ram_fn find_ram);
+
+/**
+ * brcm_pcie_describe_outbound() - read the outbound windows: each memory record of "ranges"
+ * @pcie:           The bridge; its outbound windows are set
+ * @DeviceTreeBase: devicetree.resource
+ * @node:           The bridge's node
+ * @translate:      How the module finds a window's 68k address
+ *
+ * A window the 68k does not reach is left out.
+ *
+ * Return: 0, or -EINVAL when there is none it reaches.
+ */
+s32 brcm_pcie_describe_outbound(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node, brcm_translate_fn translate);
+
+/* ---- brcmstb.c, continued: the link and its PHY ---- */
 
 /** brcm_pcie_link_up() - whether the link to the device is up */
 BOOL brcm_pcie_link_up(const struct brcm_pcie *pcie);

@@ -121,11 +121,11 @@
  * switched with one write and no read: nothing can race with it.
  */
 #define PI5_BOARD_COMPATIBLE "raspberrypi,5-model-b"
-/* Offsets from the start of the RP1's peripherals, fixed by the chip.  Where
- * the peripherals lie is not: Emu68 says so (EMU68_MMIO_RP1). */
-#define RP1_IO_BANK1 0xd4000UL
-#define RP1_SYS_RIO1 0xe4000UL
-#define RP1_SYS_RIO1_END (RP1_SYS_RIO1 + 0x4000UL)
+#define RP1_GPIO_COMPATIBLE "raspberrypi,rp1-gpio"
+/* The node's "reg" entries: IO_BANK of all banks, then their SYS_RIO, then the pads */
+#define RP1_GPIO_REG_IO_BANK 0
+#define RP1_GPIO_REG_SYS_RIO 1
+#define RP1_GPIO_BANK_SIZE 0x4000UL /* one bank's part of such an entry */
 #define RP1_REG_SET 0x2000 /* alias: set the bits written as 1 */
 #define RP1_REG_CLR 0x3000 /* alias: clear them */
 #define RP1_IO_CTRL(pin) ((pin) * 8UL + 4UL)
@@ -135,6 +135,7 @@
 #define RP1_RIO_OE 0x4
 #define PI5_SLOT_PWR_EN BIT(0) /* GPIO 28 is pin 0 of bank 1 */
 #define PI5_SLOT_PWR_EN_PIN 0UL
+#define PI5_SLOT_PWR_EN_GPIO 28 /* the same pin, as the device tree counts */
 
 #define SLOT_POWER_OFF_MS 100 /* long enough to restart a device; tested with 100 and 500 */
 #define SLOT_POWER_ON_MS 100  /* PCIe CEM: power must be stable this long before PERST# is released */

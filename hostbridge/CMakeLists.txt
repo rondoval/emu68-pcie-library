@@ -46,6 +46,7 @@ function(brcm_hostbridge soc)
         brcmstb/brcmstb_lib.c       # first: the resident
         brcmstb/brcmstb.c
         brcmstb/brcmstb_irq.c
+        brcmstb/brcmstb_windows.c
         ${soc}/${soc}.c
         support/pci_dt.c
     )

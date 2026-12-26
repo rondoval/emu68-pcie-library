@@ -29,7 +29,7 @@ bridge*, is driven by a separate module per SoC:
 A module switches the port on, trains the link, and tells the library which address windows and
 interrupts the bridge has. The library picks the module from the name the Pi's device tree gives
 the bridge (`brcm,bcm2711-pcie` is `bcm2711-pcie.hostbridge`), so nothing is configured. On the
-Pi 5 the module takes only the external port; the port the RP1 chip hangs on stays Emu68's.
+Pi 5 Emu68 keeps the port the RP1 chip hangs on, and says so in the device tree.
 
 All of these are AmigaOS libraries opened by name, shared by every driver that opens them, and
 ROM-able (no writable `.data`/`.bss`): they work from `LIBS:` or built into a Kickstart.
@@ -190,7 +190,7 @@ hostbridge/         The host-bridge modules
   include/libraries/pcihostbridge.h   What a module gives the library
   support/          Device-tree helpers linked into each module
   brcmstb/          The Broadcom STB bridge both Pis have (after Linux's pcie-brcmstb.c):
-                    bring-up, MSI demux, and the modules' library glue
+                    bring-up, windows, MSI demux, and the modules' library glue
   bcm2711/          What the BCM2711 does its own way, and the Pi 4's VL805 firmware load
   bcm2712/          What the BCM2712 does its own way
 

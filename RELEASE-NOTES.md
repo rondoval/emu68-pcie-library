@@ -26,8 +26,9 @@ Changes since v2.8, when the library was called `bcmpcie.library`.
 
 ## New features
 
-- **Raspberry Pi 5: the external PCIe connector.** It needs an Emu68 for the Pi 5 that hands the
-  port over to AmigaOS. The port the Pi's own I/O chip (RP1) uses is left alone. With nothing
+- **Raspberry Pi 5: the external PCIe connector.** It needs an Emu68 for the Pi 5 with
+  `devicetree.resource` 2.0 that describes the port in its device tree; the Pi 5 betas up to
+  0.2.7 do not, and the port stays off there. The port the Pi's own I/O chip (RP1) uses is left alone. With nothing
   connected the library still opens and `lspci` shows the port alone.
 
 ---
