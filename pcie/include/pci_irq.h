@@ -4,16 +4,19 @@
  *
  * Layers, top down:
  *   pcie.library/src/pcie_irq.c   the LVOs: argument checks, semaphore, error codes
- *   pci_irq.c                        choice of type, message-slot pool, per-vector dispatch
+ *   pci_irq.c                        choice of type, per-vector dispatch
  *   pci_int.c, pcie_msi.c,           one interrupt type each: what the device
  *   pcie_msix.c                      offers (probe) and how it is programmed
- *   the host bridge module           the interrupt lines themselves
+ *   pci_msg.c                        allocates the messages of MSI and MSI-X, from
+ *                                    the host bridge module or interrupt.library
+ *   the host bridge module           the interrupt pins, and the bridge's message slots
  *                                    (pci_host.h, libraries/pcihostbridge.h)
  *
  * Vocabulary:
  *   vec      a device's vector index, 0..dev->active.nvec-1
- *   slot     one of the host bridge's message interrupts (dev->active.slots[vec]);
- *            MSI and MSI-X only, an opaque token outside the back-end
+ *   message  the address and value a device writes to raise a vector's interrupt
+ *            (dev->active.messages[vec]); MSI and MSI-X only
+ *   slot     one of the messages the host bridge itself can receive
  *   source   an interrupt of the host bridge, a slot or a pin (PCIHB_INT_*)
  *   server   the Exec struct Interrupt run for a vector
  *   mask / unmask   the runtime gate (MaskIntVector/UnmaskIntVector)
@@ -77,42 +80,6 @@ void pci_msi_init(struct pci_device *dev);
  */
 void pci_msix_init(struct pci_device *dev);
 
-/* ---- message-slot pool: the bridge's slots, at most MSI_MAX_VECTORS ---- */
-
-/**
- * pci_irq_msg() - the message a device sends to raise a slot's interrupt
- * @pcie:     Controller whose bridge receives the message
- * @slot:     Slot reserved for the vector
- * @addr_lo:  Set to the low 32 bits of the address to write to
- * @addr_hi:  Set to the high 32 bits
- * @data:     Set to the 16-bit value to write
- *
- * The host bridge states the address and the value of slot 0
- * (struct PCIHostBridge); slots count up from there.
- */
-static inline void pci_irq_msg(const struct pci_controller *pcie, s32 slot, u32 *addr_lo, u32 *addr_hi, u16 *data)
-{
-	*addr_hi = pcie->hb->hb_MsgAddress[0];
-	*addr_lo = pcie->hb->hb_MsgAddress[1];
-	*data = (u16)(pcie->hb->hb_MsgData + (u32)slot);
-}
-
-/**
- * pci_irq_slots_alloc_any() - reserve up to @n arbitrary free slots into @out
- * (MSI-X: no alignment).  @return the number reserved, 0..@n.
- */
-u32 pci_irq_slots_alloc_any(struct pci_controller *pcie, u32 n, s32 *out);
-
-/**
- * pci_irq_slots_alloc_aligned() - reserve a 2^k-aligned contiguous block of @n
- * slots (@n a power of two), as multi-message MSI requires.
- * @return the base slot, or -1 if no aligned block is free.
- */
-s32 pci_irq_slots_alloc_aligned(struct pci_controller *pcie, u32 n);
-
-/** pci_irq_slots_free() - release the @n slots listed in @slots. */
-void pci_irq_slots_free(struct pci_controller *pcie, const s32 *slots, u32 n);
-
 /* ---- allocation and teardown ---- */
 
 /**
@@ -121,7 +88,7 @@ void pci_irq_slots_free(struct pci_controller *pcie, const s32 *slots, u32 n);
  * tried MSI-X, MSI, INTx.  Records the result in dev->active.
  * @return the vector count (>= @min), or negative errno: -EBUSY the device
  * already has vectors, -ERANGE bad range, else why the last type tried failed
- * (-ENODEV not available on this device, -ENOSPC out of message slots).
+ * (-ENODEV not available on this device, -ENOSPC not enough free messages).
  */
 s32 pci_irq_vectors_alloc(struct pci_device *dev, u32 min, u32 max, u32 flags);
 
@@ -136,12 +103,13 @@ void pci_irq_vectors_free(struct pci_device *dev);
 
 /**
  * pci_irq_add_server() - attach @isr to vector @vec and let it fire.
- * The host bridge attaches @isr to the vector's source and enables it; then
- * MSI and MSI-X open the vector at the device, and INTx lets the device assert the
- * line.  A vector takes one server.
+ * Adds @isr where the interrupt is received (pci_msg.h, or the host bridge
+ * for INTx) and enables the interrupt there.  Only then may the device raise
+ * it: MSI and MSI-X open the vector at the device, INTx lets the device assert
+ * its pin.  A vector takes one server.
  * @return 0, or negative errno: -EINVAL bad @vec, -EBUSY the vector already has
- * a server, or the bridge refused the INTx line to a second device (gic400
- * takes one server per IRQ until it chains them), -EIO the bridge failed otherwise.
+ * a server, or the INTx line has one and gic400.library serves it, which takes
+ * one per line, -EIO any other failure.
  */
 s32 pci_irq_add_server(struct pci_device *dev, u32 vec, struct Interrupt *isr);
 
@@ -157,9 +125,9 @@ void pci_irq_rem_server(struct pci_device *dev, u32 vec, struct Interrupt *isr);
 /**
  * pci_irq_vec_mask() / pci_irq_vec_unmask() - hold back / let through a vector.
  *
- * MSI and MSI-X mask the vector's slot at the host bridge: a local
- * register write, no PCIe transaction, safe from an interrupt server.  A
- * message that arrives while masked latches and fires on unmask, so
+ * MSI and MSI-X mask the message where it is received, not at the device:
+ * no PCIe transaction, safe from an interrupt server.  A message that arrives
+ * while masked stays pending and fires on unmask, so
  * mask-in-the-server / unmask-after-the-task-drained coalesces a burst into
  * one interrupt.
  * INTx sets or clears PCI_COMMAND.INTX_DISABLE.  That is a config-space
@@ -173,9 +141,9 @@ BOOL pci_irq_vec_unmask(struct pci_device *dev, u32 vec);
 
 /*
  * The allocators are called with 1 <= @min <= @max <= MSI_MAX_VECTORS.  They
- * reserve their slots into dev->active.slots[], program the device with every
- * vector closed and return the vector count, or negative errno (-ENODEV the
- * device cannot do this type, -ENOSPC out of message slots, -ERANGE).
+ * allocate their messages into dev->active.messages[], program the device with
+ * every vector closed and return the vector count, or negative errno (-ENODEV
+ * the device cannot do this type, -ENOSPC not enough free messages, -ERANGE).
  * pci_irq_vectors_alloc records mode and count.  The shutdowns switch the type
  * off at the device; they are for a device with an allocation of that type.
  */
@@ -187,8 +155,8 @@ void pci_intx(struct pci_device *dev, int enable);
 s32 pci_intx_alloc(struct pci_device *dev, u32 min, u32 max);
 
 /**
- * pci_msi_alloc() - the largest 2^k-aligned slot block within the range and
- * the device's Multiple-Message-Capable count; MSI enabled, INTx disabled.
+ * pci_msi_alloc() - the largest block of messages within the range and the
+ * device's Multiple-Message-Capable count; MSI enabled, INTx disabled.
  */
 s32 pci_msi_alloc(struct pci_device *dev, u32 min, u32 max);
 
@@ -203,8 +171,8 @@ void pci_msi_shutdown(struct pci_device *dev);
 void pci_msi_update_mask(struct pci_device *dev, u32 clear, u32 set);
 
 /**
- * pci_msix_alloc() - as many free slots as the range and the table size
- * allow; one table entry per vector; MSI-X enabled, INTx disabled.
+ * pci_msix_alloc() - as many messages as are free within the range and the
+ * table size; one table entry per vector; MSI-X enabled, INTx disabled.
  */
 s32 pci_msix_alloc(struct pci_device *dev, u32 min, u32 max);
 

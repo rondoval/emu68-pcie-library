@@ -143,6 +143,7 @@ ULONG LibGetBoardAttrsA(struct pci_dev *dev asm("a0"), struct TagItem *tags asm(
         case PRM_PCIToHostOffset: *dest = pcie_mem_window_offset(mem_window);         ++count; break;
         case PRM_DMAOffset:       *(bus_addr_t *)tag->ti_Data = ctrl->dma_offset;     ++count; break;
         case PRM_DMAWindow:       pcie_get_dma_window(ctrl, dest);                    ++count; break;
+        case PRM_MessageController: *dest = (ULONG)ctrl->msg_receiver;                ++count; break;
         case PRM_ROM_Address:     *dest = (ULONG)dev->rom_address;                    ++count; break;
         case PRM_ROM_Size:        *dest = (ULONG)dev->rom_size;                       ++count; break;
         case PRM_ROM_Flags: {

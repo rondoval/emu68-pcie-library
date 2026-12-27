@@ -12,6 +12,7 @@ endif()
 
 find_package(Emu68Common 3.0 CONFIG REQUIRED)
 find_package(GIC400 1.3 CONFIG REQUIRED)
+find_package(InterruptLibrary 2.1 CONFIG REQUIRED) # headers only; 2.1: the final offsets of its calls
 
 # CPU/FPU/frame-pointer flags come from the stack toolchain; see bcmpcie.library.
 add_compile_options(
@@ -71,6 +72,7 @@ function(brcm_hostbridge soc)
         PRIVATE
             Emu68Common::common
             GIC400::gic400_headers
+            InterruptLibrary::interrupt_headers
             gcc
     )
 

@@ -22,6 +22,7 @@
 #include <pci.h>
 #include <iomem.h>
 #include <pci_irq.h>
+#include <pci_msg.h>
 #include <pci_capability.h>
 #include <pci_io.h>
 #include <pci_util.h>
@@ -56,13 +57,11 @@ void pci_msix_entry_unmask(struct pci_device *dev, u32 vec)
 	mmio_write32(0u, msix_entry(dev, vec) + PCI_MSIX_ENTRY_VECTOR_CTRL);
 }
 
-/* Program table entries 0..@nvec-1 with the controller-composed message for
- * dev->active.slots[i] and enable MSI-X; every entry starts masked (pci_irq
- * opens each one when its server is added). */
+/* Program table entry i with dev->active.messages[i], for the first @nvec, and
+ * enable MSI-X; every entry starts masked (pci_irq opens each one when its
+ * server is added). */
 static void pci_msix_program(struct pci_device *dev, u32 nvec)
 {
-	struct pci_controller *ctrl = pci_get_controller(dev->bus);
-
 	/*
 	 * Enter MSI-X mode with the whole function masked while we program the
 	 * table; per spec MSI-X and INTx are mutually exclusive, so enabling
@@ -72,21 +71,18 @@ static void pci_msix_program(struct pci_device *dev, u32 nvec)
 
 	for (u32 i = 0; i < nvec; i++)
 	{
-		u32 address_lo, address_hi;
-		u16 data;
+		const struct InterruptMessage *message = &dev->active.messages[i];
 		volatile u8 *e = msix_entry(dev, i);
 
-		pci_irq_msg(ctrl, dev->active.slots[i], &address_lo, &address_hi, &data);
-
-		mmio_write32(address_lo, e + PCI_MSIX_ENTRY_LOWER_ADDR);
-		mmio_write32(address_hi, e + PCI_MSIX_ENTRY_UPPER_ADDR);
-		mmio_write32(data, e + PCI_MSIX_ENTRY_DATA); /* 16-bit data, zero-extended */
+		mmio_write32(message->im_AddressLow, e + PCI_MSIX_ENTRY_LOWER_ADDR);
+		mmio_write32(message->im_AddressHigh, e + PCI_MSIX_ENTRY_UPPER_ADDR);
+		mmio_write32(message->im_Data, e + PCI_MSIX_ENTRY_DATA);
 		mmio_write32(PCI_MSIX_ENTRY_CTRL_MASKBIT,
 					 e + PCI_MSIX_ENTRY_VECTOR_CTRL); /* start masked */
 
-		KprintfT("[pcie] %s: device %04lx:%04lx MSI-X entry %ld data 0x%04lx (slot %ld)\n",
+		KprintfT("[pcie] %s: device %04lx:%04lx MSI-X entry %ld data 0x%04lx (message %lu)\n",
 				 __func__, (ULONG)dev->vendor, (ULONG)dev->device,
-				 (LONG)i, (ULONG)data, (LONG)dev->active.slots[i]);
+				 (LONG)i, message->im_Data, message->im_Number);
 	}
 
 	/* Drop legacy INTx, then clear the function mask (per-vector masks remain). */
@@ -98,9 +94,9 @@ static void pci_msix_program(struct pci_device *dev, u32 nvec)
 }
 
 /*
- * pci_msix_alloc - reserve and program an MSI-X allocation: as many free
- * slots as [min,max] and the table size allow (no alignment needed - every
- * entry carries its own message).
+ * pci_msix_alloc - allocate the messages and program the device: as many as are
+ * free within [min,max] and the table size.  Every table entry has a message of
+ * its own, so they need not be a block.
  */
 s32 pci_msix_alloc(struct pci_device *dev, u32 min, u32 max)
 {
@@ -113,10 +109,10 @@ s32 pci_msix_alloc(struct pci_device *dev, u32 min, u32 max)
 	if (n > dev->msix.table_size)
 		n = dev->msix.table_size;
 
-	n = pci_irq_slots_alloc_any(pcie, n, dev->active.slots);
+	n = pci_msg_alloc_any(pcie, n, dev->active.messages);
 	if (n < min)
 	{
-		pci_irq_slots_free(pcie, dev->active.slots, n);
+		pci_msg_free(pcie, dev->active.messages, n);
 		return -ENOSPC;
 	}
 

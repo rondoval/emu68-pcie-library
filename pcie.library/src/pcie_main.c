@@ -6,6 +6,7 @@
 #include <utility/tagitem.h>
 #include <pcie_private.h>
 #include <pci_host.h>
+#include <pci_msg.h>
 #include <devtree.h>
 #include <strutil.h>
 #include <pci.h>
@@ -166,12 +167,6 @@ static void pcie_report_stale_errors(struct PCIELibBase *base)
  * Controllers: one per host bridge a module attached
  * ----------------------------------------------------------------------- */
 
-/* A window's 64-bit fields (struct PCIWindow keeps them as two ULONGs, high first). */
-static inline u64 pcie_window_u64(const ULONG *pair)
-{
-    return ((u64)pair[0] << 32) | pair[1];
-}
-
 /**
  * pcie_ctrl_add_window() - Make the region of an outbound window.
  * @ctrl: the controller; a window its address types cannot hold is left out.
@@ -179,8 +174,8 @@ static inline u64 pcie_window_u64(const ULONG *pair)
  */
 static void pcie_ctrl_add_window(struct pci_controller *ctrl, const struct PCIWindow *win)
 {
-    const u64 bus = pcie_window_u64(win->pw_BusAddr);
-    const u64 size = pcie_window_u64(win->pw_Size);
+    const u64 bus = pci_window_u64(win->pw_BusAddr);
+    const u64 size = pci_window_u64(win->pw_Size);
 
     /* pci_addr_t and pci_size_t are narrower than the window's fields */
     if (size == 0 || bus > PCI_ADDR_MAX || size - 1 > PCI_ADDR_MAX - bus)
@@ -197,7 +192,7 @@ static void pcie_ctrl_add_window(struct pci_controller *ctrl, const struct PCIWi
         flags = PCI_REGION_PREFETCH;
 
     struct pci_region *region = &ctrl->regions[ctrl->region_count++];
-    pci_set_region(region, (pci_addr_t)bus, (phys_addr_t)pcie_window_u64(win->pw_CPUAddr), (pci_size_t)size, flags);
+    pci_set_region(region, (pci_addr_t)bus, (phys_addr_t)pci_window_u64(win->pw_CPUAddr), (pci_size_t)size, flags);
     region->virt_start = win->pw_Virtual;
 }
 
@@ -223,11 +218,11 @@ static BOOL pcie_ctrl_add_ram(struct pci_controller *ctrl, u32 start, u32 end)
         const struct PCIWindow *win = &hb->hb_Inbound[i];
         const u32 first = (u32)win->pw_Virtual;
 
-        if (start < first || end - first > pcie_window_u64(win->pw_Size))
+        if (start < first || end - first > pci_window_u64(win->pw_Size))
             continue;
 
         struct pci_region *region = &ctrl->regions[ctrl->region_count++];
-        pci_set_region(region, (pci_addr_t)bus, pcie_window_u64(win->pw_CPUAddr) + (start - first), end - start,
+        pci_set_region(region, (pci_addr_t)bus, pci_window_u64(win->pw_CPUAddr) + (start - first), end - start,
                        PCI_REGION_MEM | PCI_REGION_SYS_MEMORY);
         region->virt_start = (u8 *)start;
         return TRUE;
@@ -254,7 +249,7 @@ static s32 pcie_ctrl_build_regions(struct pci_controller *ctrl)
 
     if (hb->hb_InboundCount == 0)
         return -EINVAL;
-    ctrl->dma_offset = pcie_window_u64(hb->hb_Inbound->pw_BusAddr) - (u32)hb->hb_Inbound->pw_Virtual;
+    ctrl->dma_offset = pci_window_u64(hb->hb_Inbound->pw_BusAddr) - (u32)hb->hb_Inbound->pw_Virtual;
     Kprintf("[pcie] %s: %s: bus address = 68k address + 0x%lx%08lx\n", __func__, hb->hb_Name,
             (ULONG)(ctrl->dma_offset >> 32), (ULONG)ctrl->dma_offset);
 
@@ -296,7 +291,7 @@ void pcie_ctrl_dma_window(const struct pci_controller *ctrl, struct dt_dma_windo
 {
     const struct PCIWindow *inbound = ctrl->hb->hb_Inbound;
     const u32 start = (u32)inbound->pw_Virtual;
-    const u64 size = pcie_window_u64(inbound->pw_Size);
+    const u64 size = pci_window_u64(inbound->pw_Size);
 
     window->start = start;
     window->end = size > DMA_WINDOW_END_MAX - start ? DMA_WINDOW_END_MAX : start + (u32)size;
@@ -330,6 +325,7 @@ static void pcie_ctrl_delete(struct pci_controller *ctrl)
     struct ExecBase *SysBase = ctrl->sysBase;
     struct Library *PCIHostBridgeBase = ctrl->host;
 
+    pci_msg_release(ctrl);
     HBDetach(ctrl->hb);
     CloseLibrary(ctrl->host);
 
@@ -353,7 +349,8 @@ static void pcie_ctrl_delete(struct pci_controller *ctrl)
  * enumerate what is behind it.  Takes over both: on failure the bridge is
  * detached and the module closed.
  */
-static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct Library *host, struct PCIHostBridge *hb, u32 first_bus)
+static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct Library *host, struct PCIHostBridge *hb, u32 first_bus,
+                                               APTR DeviceTreeBase)
 {
     struct ExecBase *SysBase = base->sysBase;
     struct pci_controller *ctrl = AllocMem(sizeof(*ctrl), MEMF_CLEAR | MEMF_PUBLIC);
@@ -375,7 +372,7 @@ static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct 
     ctrl->clock = base->clock;
     ctrl->host = host;
     ctrl->hb = hb;
-    ctrl->msi_slots = hb->hb_MsgSlots < MSI_MAX_VECTORS ? hb->hb_MsgSlots : MSI_MAX_VECTORS;
+    pci_msg_choose(ctrl, DeviceTreeBase);
     ctrl->bus_number_base = first_bus;
     ctrl->bus_number_last = first_bus;
     _NewMinList(&ctrl->buses);
@@ -495,7 +492,7 @@ static void pcie_attach_tree(struct PCIELibBase *base, APTR DeviceTreeBase, APTR
                 /* Bus numbers run on from the controller before */
                 u32 first_bus = _IsMinListEmpty(&base->controllers) ? 0
                     : ((struct pci_controller *)base->controllers.mlh_TailPred)->bus_number_last + 1;
-                struct pci_controller *ctrl = pcie_ctrl_create(base, host, hb, first_bus);
+                struct pci_controller *ctrl = pcie_ctrl_create(base, host, hb, first_bus, DeviceTreeBase);
                 if (ctrl != NULL)
                     AddTailMinList(&base->controllers, &ctrl->node);
                 continue; /* what is below an attached bridge is its buses */

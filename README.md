@@ -69,9 +69,23 @@ hand:
 > **Note:** do **not** install `openpci.library` on a system that has a real PCI expansion
 > board (Mediator, Prometheus, G-REX, …): that board's own library has the same name.
 
-The modules also need `gic400.library`. Emu68 carries it since 1.1.0-beta.1, and it is already
-loaded when AmigaOS starts. With no `gic400.library` at all the bus still works, but no device
-gets an interrupt.
+The modules also need a library that serves interrupts. They use `interrupt.library` (version 2)
+on an Emu68 that carries it, and `gic400.library` on every other; Emu68 carries that one since
+1.1.0-beta.1. Either is already loaded when AmigaOS starts. With neither the bus still works, but
+no device gets an interrupt.
+
+**Message interrupts (MSI, MSI-X) on a Pi 5.** The Pi 5 has a separate interrupt controller for
+the messages of the devices on the external connector, the MIP. `pcie.library` uses it if both of
+these are present when the library starts:
+
+- `interrupt.library` 2.1 or later, with the MIP's driver `bcm2712-mip.intc` in `LIBS:`;
+- an Emu68 whose device tree has a window from the bridge to the MIP (a record in the bridge's
+  `dma-ranges`).
+
+Otherwise the bridge receives the messages itself, as it always does on a Pi 4 and a CM4, and the
+debug log gives the reason. The choice is the same for all devices. With the MIP, every message has
+an interrupt line of its own, and a device gets at most 8 messages. The bridge has 32 messages that
+share one line. `lspci` prints which of the two receives a device's messages.
 
 For a Kickstart, put in `pcie.library` and your Pi's module; the forwarders are not needed there.
 
@@ -179,7 +193,8 @@ pcie/               The generic PCI engine behind the LVOs (not a public API)
     pci_bar.c               BAR management helpers
     pci_capability.c        PCI capability list traversal
     pci_io.c                Config-space read/write
-    pci_irq.c               Interrupt core: type choice, slot pool, servers, runtime mask
+    pci_irq.c               Interrupt core: type choice, servers, runtime mask
+    pci_msg.c               Message allocation: from the bridge's slots, or from interrupt.library
     pcie_msi.c              MSI capability programming (multi-message)
     pcie_msix.c             MSI-X capability + table programming
     pci_int.c               INTx: pin routing, command-register enable
@@ -210,7 +225,8 @@ tests/              Host tests: the sources above under vamos, on device trees (
 | Package | Where | Purpose |
 |---|---|---|
 | `Emu68Common` | `emu68-common` | Pool allocators, `_SNPrintf`, shared utilities |
-| `GIC400` | `emu68-gic400-library` | ARM GIC-400 interrupt controller, used by the host-bridge modules |
+| `GIC400` | `emu68-gic400-library` | ARM GIC-400 interrupt controller, used by the host-bridge modules where there is no `interrupt.library` |
+| `InterruptLibrary` | `emu68-interrupt-library` | `interrupt.library` 2.1, used by `pcie.library` and the host-bridge modules. Headers only |
 
 All listed dependencies must be installed before building this project. The `mailbox.resource`
 client headers the BCM2711 module uses for the VL805 firmware load (`<proto/mailbox.h>`) come with
@@ -233,9 +249,9 @@ Debug backend: append `-DEMU68_DEBUG_BACKEND=serial` (default `pistorm` | `seria
 selected stack-wide via `emu68-common`. `serial` routes debug to the serial port through Exec
 `RawPutChar` (the `kprintf` path); `off` compiles debug out. Every backend is ROM-able.
 
-Recommended workflow: install `emu68-common`, `emu68-gic400-library`, and this package into the same prefix.
+Recommended workflow: install `emu68-common`, `emu68-gic400-library`, `emu68-interrupt-library`, and this package into the same prefix.
 
-If you keep dependencies in separate install trees instead, set `CMAKE_PREFIX_PATH` to the `emu68-common` and `emu68-gic400-library` install prefixes.
+If you keep dependencies in separate install trees instead, set `CMAKE_PREFIX_PATH` to the `emu68-common`, `emu68-gic400-library` and `emu68-interrupt-library` install prefixes.
 
 The CMake package `Emu68PCIe` is then importable by downstream projects:
 

@@ -24,17 +24,18 @@
  * module and into interrupt.library are printed as call.N:
  *
  *     slots=<count>          the bridge offers that many message slots of its own
+ *     receiver=<node>        the module reports this node as hb_MsgBlock. After tree=
  *     window=<bus high>,<bus low>,<size>
- *                            the bridge passes messages written to these PCI addresses on
+ *                            and these PCI addresses as hb_MsgWindow; both steps or neither
  *     intlib=<lines>,<address high>,<address low>
  *                            there is an interrupt.library, whose controller for the node of
- *                            "msi-parent" has that many message lines, the values from
+ *                            receiver= has that many message lines, the values from
  *                            BLOCK_FIRST_VALUE on, written to that address; no lines: it has no
  *                            controller for the node
- *     choose=<node>          pci_msg_choose() for the bridge at that node
+ *     choose                 pci_msg_choose()
  *     unchoose               pci_msg_release()
  *     any=<count>            pci_msg_alloc_any(): the messages it got, message.N as
- *                            "<token> <address> <value>"
+ *                            "<number> <address> <value>"
  *     block=<count>          pci_msg_alloc_block(), the same
  *     give=<first>,<count>   pci_msg_free() of messages of the last answer
  *     server=<index>         pci_msg_add_server() for a message of the last answer
@@ -116,8 +117,8 @@ struct Core
     struct MemHeader ram[RAM_BLOCKS_MAX];
     ULONG ramCount;
     struct PCIWindow messageWindow;
-    s32 tokens[MSI_MAX_VECTORS];    /* the last answer of any= or block= */
-    ULONG tokenCount;
+    struct InterruptMessage messages[MSI_MAX_VECTORS]; /* the last answer of any= or block= */
+    ULONG messageCount;
     struct Interrupt server;        /* what server= adds */
 };
 
@@ -736,7 +737,7 @@ static void print_state(const void *context, const char *prefix)
     callCount = 0;
     /* interrupt.library stays open while another block takes the messages */
     logic_print_flag(prefix, ".balanced",
-                     openModules == (core->ctrl.intc != NULL ? 1 : 0) && semaphoreNesting == 0 && logic_forbids() == 0);
+                     openModules == (core->ctrl.interrupt_base != NULL ? 1 : 0) && semaphoreNesting == 0 && logic_forbids() == 0);
 }
 
 /**
@@ -760,7 +761,25 @@ static BOOL step_slots(void *context, const char *prefix, const char *operands)
 }
 
 /**
- * step_window() - Have the bridge pass messages on to another block.
+ * step_receiver() - Have the module report an interrupt controller that can receive the messages.
+ * @context: the state.
+ * @prefix: unused.
+ * @operands: the controller's node.
+ *
+ * Return: FALSE without a tree or a node there.
+ */
+static BOOL step_receiver(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    struct Library *DeviceTreeBase = core->DeviceTreeBase;
+
+    (void)prefix;
+    core->hb.hb_MsgBlock = DeviceTreeBase != NULL && operands != NULL ? DT_OpenKey((CONST_STRPTR)operands) : NULL;
+    return core->hb.hb_MsgBlock != NULL;
+}
+
+/**
+ * step_window() - Give the bridge a window to the receiver of receiver=.
  * @context: the state.
  * @prefix: unused.
  * @operands: the PCI address, high and low, and the size.
@@ -778,8 +797,7 @@ static BOOL step_window(void *context, const char *prefix, const char *operands)
     core->messageWindow.pw_BusAddr[0] = numbers[0];
     core->messageWindow.pw_BusAddr[1] = numbers[1];
     core->messageWindow.pw_Size[1] = numbers[2];
-    core->hb.hb_MsgWindows = &core->messageWindow;
-    core->hb.hb_MsgWindowCount = 1;
+    core->hb.hb_MsgWindow = &core->messageWindow;
     return TRUE;
 }
 
@@ -807,36 +825,35 @@ static BOOL step_intlib(void *context, const char *prefix, const char *operands)
 }
 
 /**
- * step_choose() - Decide where the controller's messages come from, and print it.
+ * step_choose() - Select what receives the controller's messages, and print it.
  * @context: the state.
  * @prefix: the step's prefix.
- * @operands: the bridge's node.
+ * @operands: none.
  *
- * Return: FALSE without a tree or a node there.
+ * Return: FALSE without a tree, or for operands.
  */
 static BOOL step_choose(void *context, const char *prefix, const char *operands)
 {
     struct Core *core = context;
     struct ExecBase *SysBase = logic_exec();
     struct Library *DeviceTreeBase = core->DeviceTreeBase;
-    APTR node = DeviceTreeBase != NULL && operands != NULL ? DT_OpenKey((CONST_STRPTR)operands) : NULL;
     char key[LOGIC_KEY_TEXT];
 
     (void)SysBase;
-    if (node == NULL)
+    if (DeviceTreeBase == NULL || operands != NULL)
         return FALSE;
     blockKey = NULL;
-    pci_msg_choose(&core->ctrl, DeviceTreeBase, node);
+    pci_msg_choose(&core->ctrl, DeviceTreeBase);
     logic_key(key, prefix, ".source");
-    kv_str(key, core->ctrl.intc != NULL ? "block" : "bridge");
+    kv_str(key, core->ctrl.interrupt_base != NULL ? "block" : "bridge");
 
-    CONST_STRPTR taker = NULL;
-    struct TagItem tags[] = {{PRM_MessageController, (ULONG)&taker}, {TAG_DONE, 0}};
+    CONST_STRPTR receiver = NULL;
+    struct TagItem tags[] = {{PRM_MessageController, (ULONG)&receiver}, {TAG_DONE, 0}};
 
     LibGetBoardAttrsA(&core->board, tags, &core->base);
-    logic_key(key, prefix, ".taker");
-    kv_str(key, taker != NULL ? (const char *)taker : "none");
-    logic_print_number(prefix, ".room", core->ctrl.msi_slots);
+    logic_key(key, prefix, ".receiver");
+    kv_str(key, receiver != NULL ? (const char *)receiver : "none");
+    logic_print_number(prefix, ".slots", core->ctrl.slot_count);
     logic_key(key, prefix, ".asked");
     kv_str(key, blockKey != NULL ? (const char *)DT_GetKeyName(blockKey) : "nobody");
     return TRUE;
@@ -866,20 +883,19 @@ static BOOL step_unchoose(void *context, const char *prefix, const char *operand
  */
 static void print_messages(const struct Core *core, const char *prefix)
 {
-    for (ULONG i = 0; i < core->tokenCount; i++)
+    for (ULONG i = 0; i < core->messageCount; i++)
     {
         char key[LOGIC_KEY_TEXT];
         char text[LOGIC_VALUE_TEXT];
-        u32 low, high;
-        u16 value;
+        const struct InterruptMessage *message = &core->messages[i];
 
-        pci_msg_get(&core->ctrl, core->tokens[i], &low, &high, &value);
         logic_key(key, prefix, ".message.%lu", (unsigned long)i);
-        snprintf(text, sizeof(text), "%ld 0x%lx%08lx 0x%lx", (long)core->tokens[i], (unsigned long)high,
-                 (unsigned long)low, (unsigned long)value);
+        snprintf(text, sizeof(text), "%lu 0x%lx%08lx 0x%lx", (unsigned long)message->im_Number,
+                 (unsigned long)message->im_AddressHigh, (unsigned long)message->im_AddressLow,
+                 (unsigned long)message->im_Data);
         kv_str(key, text);
     }
-    logic_print_number(prefix, ".messages", core->tokenCount);
+    logic_print_number(prefix, ".messages", core->messageCount);
 }
 
 /**
@@ -897,7 +913,7 @@ static BOOL step_any(void *context, const char *prefix, const char *operands)
 
     if (!logic_numbers(operands, &count, 1) || count > MSI_MAX_VECTORS)
         return FALSE;
-    core->tokenCount = pci_msg_alloc_any(&core->ctrl, count, core->tokens);
+    core->messageCount = pci_msg_alloc_any(&core->ctrl, count, core->messages);
     print_messages(core, prefix);
     return TRUE;
 }
@@ -917,7 +933,7 @@ static BOOL step_block(void *context, const char *prefix, const char *operands)
 
     if (!logic_numbers(operands, &count, 1) || count > MSI_MAX_VECTORS)
         return FALSE;
-    core->tokenCount = pci_msg_alloc_block(&core->ctrl, count, core->tokens) ? count : 0;
+    core->messageCount = pci_msg_alloc_block(&core->ctrl, count, core->messages) ? count : 0;
     print_messages(core, prefix);
     return TRUE;
 }
@@ -936,9 +952,9 @@ static BOOL step_give(void *context, const char *prefix, const char *operands)
     ULONG numbers[2];
 
     (void)prefix;
-    if (!logic_numbers(operands, numbers, LOGIC_COUNT_OF(numbers)) || numbers[0] + numbers[1] > core->tokenCount)
+    if (!logic_numbers(operands, numbers, LOGIC_COUNT_OF(numbers)) || numbers[0] + numbers[1] > core->messageCount)
         return FALSE;
-    pci_msg_free(&core->ctrl, &core->tokens[numbers[0]], numbers[1]);
+    pci_msg_free(&core->ctrl, &core->messages[numbers[0]], numbers[1]);
     return TRUE;
 }
 
@@ -956,12 +972,12 @@ static BOOL step_server(void *context, const char *prefix, const char *operands,
     struct Core *core = context;
     ULONG index;
 
-    if (!logic_numbers(operands, &index, 1) || index >= core->tokenCount)
+    if (!logic_numbers(operands, &index, 1) || index >= core->messageCount)
         return FALSE;
     if (add)
-        logic_print_number(prefix, ".result", (ULONG)pci_msg_add_server(&core->ctrl, core->tokens[index], &core->server));
+        logic_print_number(prefix, ".result", (ULONG)pci_msg_add_server(&core->ctrl, &core->messages[index], &core->server));
     else
-        pci_msg_rem_server(&core->ctrl, core->tokens[index], &core->server);
+        pci_msg_rem_server(&core->ctrl, &core->messages[index], &core->server);
     return TRUE;
 }
 
@@ -1005,9 +1021,9 @@ static BOOL step_mask(void *context, const char *prefix, const char *operands)
     ULONG numbers[2];
 
     (void)prefix;
-    if (!logic_numbers(operands, numbers, LOGIC_COUNT_OF(numbers)) || numbers[0] >= core->tokenCount)
+    if (!logic_numbers(operands, numbers, LOGIC_COUNT_OF(numbers)) || numbers[0] >= core->messageCount)
         return FALSE;
-    pci_msg_set_mask(&core->ctrl, core->tokens[numbers[0]], numbers[1] != 0);
+    pci_msg_set_mask(&core->ctrl, &core->messages[numbers[0]], numbers[1] != 0);
     return TRUE;
 }
 
@@ -1016,7 +1032,8 @@ static const struct LogicStep steps[] = {
     {"inbound", step_inbound},     {"ram", step_ram},       {"build", step_build},
     {"tags", step_tags},           {"unknown-tag", step_unknown_tag},
     {"translate", step_translate}, {"pool", step_pool},
-    {"slots", step_slots},         {"window", step_window}, {"intlib", step_intlib},
+    {"slots", step_slots},         {"receiver", step_receiver}, {"window", step_window},
+    {"intlib", step_intlib},
     {"choose", step_choose},       {"unchoose", step_unchoose},
     {"any", step_any},             {"block", step_block},   {"give", step_give},
     {"server", step_add_server},   {"unserver", step_rem_server},

@@ -26,6 +26,7 @@
 
 #include <pci.h>
 #include <pci_irq.h>
+#include <pci_msg.h>
 #include <pci_capability.h>
 #include <pci_io.h>
 #include <pci_util.h>
@@ -75,16 +76,15 @@ static void pci_msi_set_enable(struct pci_device *dev, int enable)
 }
 
 /* Program Multiple-Message-Enable and the address/data registers for the
- * @nvec vectors (a power of two) reserved in dev->active.slots[]. */
+ * @nvec vectors (a power of two) whose messages are in dev->active.messages[]. */
 static void pci_msi_write_msg(struct pci_device *dev, u32 nvec)
 {
 	u32 pos = dev->msi.cap_offset;
 
-	/* The controller composes the message for the block's base slot; the
-	 * device ORs the vector index into the low bits (slots are 2^k-aligned). */
-	u32 address_lo, address_hi;
-	u16 data;
-	pci_irq_msg(pci_get_controller(dev->bus), dev->active.slots[0], &address_lo, &address_hi, &data);
+	/* The device gets the first message only.  For vector n it writes the
+	 * value with n in the low bits, which are 0 in the first message. */
+	const struct InterruptMessage *first = &dev->active.messages[0];
+	const u16 data = (u16)first->im_Data;
 
 	u32 mme = (u32)__builtin_ctz(nvec); /* log2 */
 	u16 msgctl;
@@ -93,10 +93,10 @@ static void pci_msi_write_msg(struct pci_device *dev, u32 nvec)
 	msgctl = (u16)(msgctl | mask_insert(mme, PCI_MSI_FLAGS_QSIZE));
 	pci_write_config16(dev, pos + PCI_MSI_FLAGS, msgctl);
 
-	pci_write_config32(dev, pos + PCI_MSI_ADDRESS_LO, address_lo);
+	pci_write_config32(dev, pos + PCI_MSI_ADDRESS_LO, first->im_AddressLow);
 	if (dev->msi.addr64)
 	{
-		pci_write_config32(dev, pos + PCI_MSI_ADDRESS_HI, address_hi);
+		pci_write_config32(dev, pos + PCI_MSI_ADDRESS_HI, first->im_AddressHigh);
 		pci_write_config16(dev, pos + PCI_MSI_DATA_64, data);
 	}
 	else
@@ -107,10 +107,10 @@ static void pci_msi_write_msg(struct pci_device *dev, u32 nvec)
 	pci_read_config16(dev, pos + PCI_MSI_FLAGS, &msgctl);
 	KprintfT("[pcie] %s: device %04lx:%04lx MSI base addr 0x%08lx%08lx data 0x%04lx mme %ld\n",
 			 __func__, (ULONG)dev->vendor, (ULONG)dev->device,
-			 (ULONG)address_hi, (ULONG)address_lo, (ULONG)data, (LONG)mme);
+			 first->im_AddressHigh, first->im_AddressLow, (ULONG)data, (LONG)mme);
 }
 
-/* Program the capability for the @nvec vectors reserved in dev->active.slots[]
+/* Program the capability for the @nvec messages in dev->active.messages[]
  * and enable MSI; every vector starts masked at the device (pci_irq opens each
  * one when its server is added). */
 static void pci_msi_program(struct pci_device *dev, u32 nvec)
@@ -134,9 +134,8 @@ static void pci_msi_program(struct pci_device *dev, u32 nvec)
 }
 
 /*
- * pci_msi_alloc - reserve and program a multi-message MSI allocation: the
- * largest 2^k-aligned slot block within [min,max] and the device's
- * Multiple-Message-Capable count.
+ * pci_msi_alloc - allocate the messages and program the device: the largest
+ * block within [min,max] and the device's Multiple-Message-Capable count.
  */
 s32 pci_msi_alloc(struct pci_device *dev, u32 min, u32 max)
 {
@@ -151,12 +150,9 @@ s32 pci_msi_alloc(struct pci_device *dev, u32 min, u32 max)
 
 	for (n = rounddown_pow2(n); n >= min; n >>= 1)
 	{
-		s32 base = pci_irq_slots_alloc_aligned(pcie, n);
-		if (base < 0)
+		if (!pci_msg_alloc_block(pcie, n, dev->active.messages))
 			continue;
 
-		for (u32 i = 0; i < n; i++)
-			dev->active.slots[i] = base + (s32)i;
 		pci_msi_program(dev, n);
 		return (s32)n;
 	}

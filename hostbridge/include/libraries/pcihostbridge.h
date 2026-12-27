@@ -51,6 +51,22 @@ struct PCIWindow
  * A device raises a message-signalled interrupt (MSI or MSI-X) by writing a
  * 16-bit value to an address.  The bridge offers hb_MsgSlots such messages:
  * for slot n the address is hb_MsgAddress and the value hb_MsgData + n.
+ *
+ * On some machines the messages can also go to an interrupt controller outside
+ * the bridge, for example the MIP of a Raspberry Pi 5.  The bridge then only
+ * forwards the device's write.  The module reports this with two fields:
+ *
+ *   hb_MsgBlock   the device-tree node of that interrupt controller, which the
+ *                 "msi-parent" property of the bridge's node refers to
+ *   hb_MsgWindow  the PCI addresses the bridge forwards to it (pw_BusAddr and
+ *                 pw_Size), and the CPU address they are forwarded to
+ *                 (pw_CPUAddr)
+ *
+ * It sets both, or leaves both NULL if the bridge forwards nothing.
+ * pcie.library then allocates messages from the controller's driver in
+ * interrupt.library, and uses them only if their address is inside
+ * hb_MsgWindow, because a write to any other address is lost.  If that fails,
+ * it uses the bridge's own slots, so a module sets hb_MsgSlots in both cases.
  */
 struct PCIHostBridge
 {
@@ -65,6 +81,8 @@ struct PCIHostBridge
     struct PCIWindow *hb_Outbound;
     struct PCIWindow *hb_Inbound;
     CONST_STRPTR      hb_Name;          /* for log lines */
+    APTR              hb_MsgBlock;      /* node of an interrupt controller that can receive the messages, or NULL */
+    struct PCIWindow *hb_MsgWindow;     /* the PCI addresses forwarded to hb_MsgBlock; NULL without one */
 };
 
 /*

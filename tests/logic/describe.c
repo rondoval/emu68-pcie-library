@@ -4,9 +4,9 @@
  * through brcm_pcie_soc, which each program's own source file brings.
  *
  * A window prints as "<bus> <CPU> <68k> <size>", in hex. outbound.N are the windows, programmed is
- * the inbound one the bridge gets, and inbound.N are what pcie.library is told of it. pin.1 to
- * pin.4 are INTA to INTD; an interrupt prints as its number at the GIC, -1 for one that the tree
- * does not lead to a GIC for.
+ * the inbound one the bridge gets, and inbound.N are what pcie.library is told of it. message is
+ * the window to the interrupt controller that can receive the messages, and receiver that
+ * controller's node; neither is printed when the module reports none.
  */
 
 #define __NOLIBBASE__
@@ -62,35 +62,6 @@ static void print_windows(const char *prefix, const char *name, const struct PCI
 }
 
 /**
- * gic_number() - The number of an interrupt at the GIC.
- * @interrupt: the interrupt, as the bridge described it.
- *
- * Return: the number; -1 for none, or for one of another controller.
- */
-static LONG gic_number(const struct dt_interrupt *interrupt)
-{
-    return interrupt->controller != NULL ? DT_GetGicNumber(DeviceTreeBase, interrupt) : -1;
-}
-
-/**
- * print_interrupts() - Print the bridge's interrupts.
- * @prefix: the step's prefix.
- * @bridge: the bridge.
- */
-static void print_interrupts(const char *prefix, const struct brcm_pcie *bridge)
-{
-    char key[LOGIC_KEY_TEXT];
-
-    logic_key(key, prefix, ".msi");
-    kv_num(key, gic_number(&bridge->msi_interrupt));
-    for (ULONG pin = 1; pin <= BRCM_INTX_PINS; pin++)
-    {
-        logic_key(key, prefix, ".pin.%lu", (unsigned long)pin);
-        kv_num(key, gic_number(&bridge->pin_interrupt[pin - 1]));
-    }
-}
-
-/**
  * step_tree() - Serve a blob.
  * @context: unused.
  * @prefix: the step's prefix.
@@ -139,29 +110,10 @@ BOOL step_describe(void *context, const char *prefix, const char *operands)
     print_windows(prefix, ".outbound", pcie.hb.hb_Outbound, pcie.hb.hb_OutboundCount);
     print_window(prefix, ".programmed", &pcie.inbound);
     print_windows(prefix, ".inbound", pcie.hb.hb_Inbound, pcie.hb.hb_InboundCount);
-    print_windows(prefix, ".message", pcie.hb.hb_MsgWindows, pcie.hb.hb_MsgWindowCount);
-    print_interrupts(prefix, &pcie);
-    return TRUE;
-}
-
-/**
- * step_interrupts() - Read a node's interrupts, and print them.
- * @context: unused.
- * @prefix: the step's prefix.
- * @operands: the node's path.
- *
- * Return: FALSE without a tree or a node there.
- */
-BOOL step_interrupts(void *context, const char *prefix, const char *operands)
-{
-    struct brcm_pcie bridge = {0};
-    APTR node = DeviceTreeBase != NULL && operands != NULL ? DT_OpenKey((CONST_STRPTR)operands) : NULL;
-
-    (void)context;
-    if (node == NULL)
-        return FALSE;
-    brcm_pcie_describe_interrupts(&bridge, DeviceTreeBase, node);
-    print_interrupts(prefix, &bridge);
+    if (pcie.hb.hb_MsgWindow != NULL)
+        print_window(prefix, ".message", pcie.hb.hb_MsgWindow);
+    if (pcie.hb.hb_MsgBlock != NULL)
+        logic_print_text(prefix, ".receiver", (const char *)DT_GetKeyName(pcie.hb.hb_MsgBlock));
     return TRUE;
 }
 

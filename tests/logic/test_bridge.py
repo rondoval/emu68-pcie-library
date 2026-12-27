@@ -32,7 +32,7 @@ def window(step: dict[str, str], name: str) -> tuple[int, ...]:
 
 
 def pins(step: dict[str, str]) -> list[int]:
-    """The GIC-400 interrupts of INTA to INTD."""
+    """The interrupt lines of INTA to INTD."""
     return [int(step[f"pin.{pin}"]) for pin in range(1, 5)]
 
 
@@ -48,7 +48,6 @@ def test_the_cm4_s_bridge_is_set_up_alike_on_both_forms_of_the_tree(bridge, tree
     assert window(step, "outbound.0") == (PCI, HOST, memory, SIZE) and "outbound.1" not in step
     assert window(step, "programmed")[:2] + window(step, "programmed")[3:] == (0, 0, 2 * GIB)
     assert window(step, "inbound.0") == inbound and "inbound.1" not in step
-    assert (int(step["msi"]), pins(step)) == (180, [175, 176, 177, 178])
 
 
 @pytest.mark.parametrize("tree, node, msi, intx", [
@@ -57,8 +56,10 @@ def test_the_cm4_s_bridge_is_set_up_alike_on_both_forms_of_the_tree(bridge, tree
     ("pi5", PI5, 256, [251, 252, 253, 254]),
     ("pi5-guest", PI5, 256, [251, 252, 253, 254]),
 ])
-def test_both_chips_interrupts_are_found(bridge, tree, node, msi, intx):
-    step = bridge(tree, f"interrupts={node}")
+def test_both_chips_interrupts_are_found(logic_program, blobs, tree, node, msi, intx):
+    """With gic400.library, whose numbers are the GIC's own."""
+    step = logic_program("LogicBridge").run(f"tree=TREES:{tree}.dtb", "libraries=gic400", f"interrupts={node}",
+                                            volumes={"TREES": blobs}).steps()[-1]
     assert (int(step["msi"]), pins(step)) == (msi, intx)
 
 
@@ -87,7 +88,6 @@ def test_the_pi5_s_port_is_described_from_the_tree(bridge2712):
     assert window(step, "outbound.0") == (0xC0000000, 0x1B_00000000, 0x80000000, 0x30000000) and "outbound.1" not in step
     assert window(step, "programmed")[:2] + window(step, "programmed")[3:] == (0, 0, 2 * GIB)
     assert window(step, "inbound.0") == (RAM, RAM, RAM, 0x77000000) and "inbound.1" not in step
-    assert (int(step["msi"]), pins(step)) == (256, [251, 252, 253, 254])
     assert [int(details[name]) for name in ("rescal", "bank", "bit")] == [0xF6119500, 0xF7504318 + 0x18, 1 << 11]
     assert [int(details[name]) for name in ("slot_power", "lanes", "generation")] == [0xF30E4000, 1, 2]
 
@@ -109,11 +109,12 @@ MIP1_PCI, MIP1_REGISTERS, MIP_BYTES = 0xFF_FFFFF000, 0x10_00131000, 0x1000
 
 
 def test_the_record_for_the_block_that_takes_the_slot_s_messages_becomes_a_window(bridge2712):
-    """Beside the RAM's record: a device's write to that PCI address goes on to MIP1's registers. The window for
-    the RAM is as without it."""
+    """The module reports MIP1, the block "msi-parent" names, and the window to its registers. The window for the RAM
+    is as without the record."""
     step, _ = bridge2712("pi5-message-window", SLOT_ON)
     assert step["found"] == "yes"
-    assert window(step, "message.0") == (MIP1_PCI, MIP1_REGISTERS, 0, MIP_BYTES) and "message.1" not in step
+    assert window(step, "message") == (MIP1_PCI, MIP1_REGISTERS, 0, MIP_BYTES)
+    assert step["receiver"] == "msi-controller@1000131000"
     assert window(step, "inbound.0") == (RAM, RAM, RAM, 0x77000000) and "inbound.1" not in step
     assert window(step, "programmed")[:2] + window(step, "programmed")[3:] == (0, 0, 2 * GIB)
 
@@ -122,13 +123,14 @@ def test_the_record_for_the_block_that_takes_the_slot_s_messages_becomes_a_windo
     "pi5-no-message-window",            # an Emu68 that drops the record
     "pi5-message-window-elsewhere",     # a record that leads to another block than "msi-parent" names
 ])
-def test_without_a_record_for_that_block_the_port_passes_no_messages_on(bridge2712, tree):
+def test_without_a_record_for_that_block_no_other_receiver_is_reported(bridge2712, tree):
     step, _ = bridge2712(tree, SLOT_ON)
-    assert step["found"] == "yes" and "message.0" not in step
+    assert step["found"] == "yes" and "message" not in step and "receiver" not in step
 
 
 def test_the_cm4_s_bridge_takes_its_messages_itself_and_has_no_such_window(bridge):
-    assert "message.0" not in bridge("cm4-guest", f"describe={CM4}")
+    step = bridge("cm4-guest", f"describe={CM4}")
+    assert "message" not in step and "receiver" not in step
 
 
 def test_the_pi5_s_window_with_the_ram_elsewhere_on_the_bus(bridge2712):

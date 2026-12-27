@@ -30,6 +30,11 @@ Changes since v2.8, when the library was called `bcmpcie.library`.
   `devicetree.resource` 2.0 that describes the port in its device tree; the Pi 5 betas up to
   0.2.7 do not, and the port stays off there. The port the Pi's own I/O chip (RP1) uses is left alone. With nothing
   connected the library still opens and `lspci` shows the port alone.
+- **Raspberry Pi 5: each message interrupt of a device on the connector can be a line of its
+  own,** through the Pi's MIP, in place of one line shared by all of them. It needs
+  `interrupt.library` 2.1 with `LIBS:bcm2712-mip.intc` and an Emu68 whose device tree gives the
+  port a window to the MIP. Without them everything works as before. A device gets at most 8
+  messages this way. `lspci` shows which one is in use.
 
 ---
 
@@ -57,6 +62,14 @@ On all machines:
   for example each time `lspci` ran with no driver loaded.
 - **Without `gic400.library` the bus still comes up on a Pi 4 or CM4,** with no interrupts for
   its devices; the library used to refuse to open. `nvme.device` 1.11 works that way, slowly.
+- **Two devices behind a PCIe switch can share an interrupt pin** (INTx) on an Emu68 that carries
+  `interrupt.library`: both get their interrupt. On every other Emu68 the second one is still
+  refused with `PCIE_ERR_BUSY`. Devices that use MSI or MSI-X, as all drivers of the
+  emu68-driver-stack do, never shared a line.
+- **A driver on an interrupt pin must say truthfully whether an interrupt was its device's**
+  (developer guide, "Writing an INTx server for a shared line"). On an Emu68 with
+  `interrupt.library`, a pin whose interrupts nobody claims is switched off after 1000 of them
+  within a second.
 
 ---
 
@@ -80,6 +93,12 @@ On all machines:
 - **New tag `PRM_DMAWindow`:** the bounds of the RAM a device reaches. Today
   that is all the RAM the Pi gives AmigaOS. A driver that asks keeps working if a later Emu68 makes
   the window smaller. The library's own DMA memory calls keep to the same window.
+- **New tag `PRM_MessageController`:** the name of the hardware that receives a device's MSI and
+  MSI-X messages, for display.
+- **`struct PCIHostBridge` has two more fields,** `hb_MsgBlock` and `hb_MsgWindow`: an interrupt
+  controller outside the bridge that can receive messages, and the PCI addresses the bridge
+  forwards to it. The library refuses a module built without them, so install the library and the
+  modules together.
 - **`PRM_PCIToHostOffset` has openpci's meaning now:** what to add to a PCI address in the memory
   window to get its 68k address, `0x3a000000` on a CM4. It was always 0, which was wrong for that
   use. A program that took it for the offset of DMA addresses has to use `PRM_DMAOffset`; none of
@@ -97,6 +116,9 @@ On all machines:
 - `tests/run.sh host` runs the library's and the modules' sources on the PC, on device trees
   (`tests/README.md`).
 - The library no longer uses `gic400.library` or `mailbox.resource`; the modules do.
+- The modules take their interrupts from `interrupt.library` where Emu68 carries it, and from
+  `gic400.library` otherwise. Building them, and the library, needs the headers of
+  emu68-interrupt-library 2.1.
 - `PCIE_MEM_WIN0_LO/HI(win)` step by 8 bytes per window, as the registers do. Only window 0 was
   ever used, so nothing changed on hardware.
 

@@ -21,6 +21,12 @@
 #include <proto/pcihostbridge.h>
 #endif
 
+/* Read a 64-bit field of struct PCIWindow, which stores two ULONGs, the high one first. */
+static inline u64 pci_window_u64(const ULONG *pair)
+{
+	return ((u64)pair[0] << 32) | pair[1];
+}
+
 /**
  * pci_host_map_config() - the configuration space of one function
  * @ctlr:  Controller the function is behind

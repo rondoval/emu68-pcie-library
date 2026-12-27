@@ -80,9 +80,7 @@ static s32 bcm2711_inbound_legacy(struct brcm_pcie *pcie, const struct dt_pci_ra
 	if (size > BCM2711_DMA_WIN_END - dma->cpu)
 		size = BCM2711_DMA_WIN_END - dma->cpu;
 
-	brcm_window_set_u64(pcie->inbound.pw_BusAddr, dma->cpu);
-	brcm_window_set_u64(pcie->inbound.pw_CPUAddr, dma->cpu);
-	brcm_window_set_u64(pcie->inbound.pw_Size, size);
+	brcm_window_set(&pcie->inbound, dma->cpu, dma->cpu, size);
 	pcie->inbound.pw_Virtual = (APTR)(ULONG)dma->cpu;
 	return 0;
 }
@@ -202,8 +200,6 @@ static s32 bcm2711_describe(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR no
 
 	pcie->ssc = DT_FindProperty(node, (CONST_STRPTR) "brcm,enable-ssc") != NULL;
 	pcie->gen = 0; /* whatever the two ends agree on */
-
-	brcm_pcie_describe_interrupts(pcie, DeviceTreeBase, node);
 
 	const BOOL guest = DT_HasGuestRanges(DeviceTreeBase);
 	s32 ret = bcm2711_describe_inbound(pcie, DeviceTreeBase, node, guest);

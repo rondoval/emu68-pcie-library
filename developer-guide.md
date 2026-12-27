@@ -226,6 +226,7 @@ The full set of tags:
 | `PRM_PCIToHostOffset` | R | What to add to a PCI address in the memory window (`PRM_PCIMemWindowLow` to `High`, where the BARs are) to get its 68K address; 0 without such a window. Not for DMA |
 | `PRM_DMAOffset` | R | **[pcie extension]** What to add to the 68K address of a byte of RAM to get the address the device uses for it. **64 bits:** `ti_Data` points to 8 bytes (see §10). In `<libraries/pcie.h>` |
 | `PRM_DMAWindow` | R | **[pcie extension]** Which RAM the device reaches. `ti_Data` points to two `ULONG`s: the first 68K address and the end, exclusive (see §10). In `<libraries/pcie.h>` |
+| `PRM_MessageController` | R | **[pcie extension]** The name of the hardware that receives the device's MSI and MSI-X messages, for display: `ti_Data` points to a `CONST_STRPTR`. It is the host bridge's name, or the device-tree node of a separate interrupt controller (`msi-controller@1000131000` on a Pi 5). `lspci` prints it. In `<libraries/pcie.h>` |
 | `PRM_BoardOwner` | **R/W** | `struct Node *` of the driver that owns the device (see §6) |
 
 `PRM_MemorySize*` differs from `struct pci_dev.base_size[]`: the tag API returns the
@@ -440,8 +441,9 @@ task drains the device and unmasks.  A source that stays masked while the task w
 coalesces a burst into one interrupt.  Where to mask depends on the interrupt type:
 
 - **MSI / MSI-X** — `MaskIntVector()` in the server, `UnmaskIntVector()` in the task.  The
-  vector's MSI demux slot is masked at the root complex (a local register write, no PCIe
-  transaction).  A message that arrives while masked latches and fires on unmask.  This is
+  vector is masked where the message is received, in the host bridge or in the interrupt
+  controller, not at the device.  No PCIe transaction is needed.  A message that arrives while
+  masked stays pending and fires on unmask.  This is
   what `nvme.device` does; prefer it to a device mask register that the device's spec
   forbids in MSI-X mode (NVMe INTMS/INTMC).
 - **INTx** — mask at *your device's* own mask register, which deasserts the pin
@@ -467,29 +469,35 @@ UnmaskIntVector(pd, 0);                        /* LVO -372 */
 #### Writing an INTx server for a shared line
 
 An INTx line can carry more than one function: the pin swizzle maps the whole device tree onto
-four lines, so two devices can land on the same one.  `gic400.library` currently takes one
-server per interrupt, so today the second device on a line is refused with `PCIE_ERR_BUSY` and
-a server is only ever called for its own device.  That is gic400's limitation and it is
-expected to go: once gic400 chains servers, the call succeeds and **every server on the line is
-called for every interrupt on it**.
+four lines, so two devices can land on the same one.  What happens then depends on the library
+that serves the bridge's interrupts:
 
-Write an INTx server for that now — it costs nothing while lines stay exclusive:
+- **`interrupt.library`** (an Emu68 that carries it) takes several servers on a line, and
+  **every server on the line is called for every interrupt on it**.
+- **`gic400.library`** (every other Emu68) takes one server per interrupt, so the second device
+  on a line is refused with `PCIE_ERR_BUSY` and a server is only ever called for its own device.
+
+Write an INTx server for the first case; it costs nothing where lines stay exclusive:
 
 - Test a register of **your own device** first and return "not handled" unless it raised the
   interrupt.  Config space is not reachable from an interrupt server (on bus ≥ 1 it is an
   index/data pair), so the test has to be a memory-mapped device register — `xhci.device` reads
   `USBSTS`, `nvme.device` looks for a fresh completion-queue entry.
-- "Not handled" means returning with the **Z flag set**, per `exec.library/AddIntServer`; Z
-  clear ends the walk.  Returning 0 from C normally produces that, but check the disassembly:
-  the autodoc warns that a compiler epilogue can leave the flag set from something else.
+- "Not handled" means returning with the **Z flag set**, per `exec.library/AddIntServer`.
+  Returning 0 from C normally produces that, but check the disassembly: the autodoc warns that
+  a compiler epilogue can leave the flag set from something else.
+- **The answer has to be right.**  `interrupt.library` counts the interrupts that no server of
+  a line claimed.  After 1000 of them within a second it takes the line for one that nobody
+  clears, disables it and says so in the debug log.  A server that handles its device and still
+  answers "not handled" loses its interrupt that way.
 - `MaskIntVector()` needs no change of habit: it gates your device only, so it quiets your
   contribution and leaves the rest of the line asserted.
-- Chain order is the server's `ln_Pri`, highest first, and every member ahead of the one that
-  claims the interrupt pays its own device-register read — so give a busy device the higher
-  priority.
+- The servers of a line are called in the order of their `ln_Pri`, highest first, and every
+  one ahead of the device that raised the interrupt pays its own device-register read — so
+  give a busy device the higher priority.
 
-`gic400.library`'s `interrupt-chaining.md` has the full contract.  MSI and MSI-X vectors are
-device-private and are never shared, so none of this applies to them.
+`interrupt.library`'s autodoc (`interrupt.doc`, "--background--") has the full contract.  MSI
+and MSI-X vectors are device-private and are never shared, so none of this applies to them.
 
 ### [obsolete] — `EnableMSI` / `pci_add_intserver`
 
@@ -880,6 +888,20 @@ inbound windows (the RAM a device may reach, with the 68k address of each), the 
 interrupts: how many slots, and the address and first data value a device must write to raise
 one.  Slot *n* is data value `hb_MsgData + n`.
 
+On some machines the messages can also go to an interrupt controller outside the bridge, which has a
+driver in `interrupt.library`.  The device tree's `msi-parent` refers to it.  The bridge then only
+forwards the devices' writes.  If the bridge can do that, the module programs it in `HBAttach` and
+sets two fields:
+
+- `hb_MsgBlock`: the device-tree node of the interrupt controller;
+- `hb_MsgWindow`: the PCI addresses that the bridge forwards to it.
+
+The library then allocates the messages with `AllocInterruptMessages()` and adds the drivers'
+servers in `interrupt.library` itself, so it does not call `HBAddIntServer(PCIHB_INT_MSG(...))`.  It
+falls back to the bridge's slots if `interrupt.library` does not open, has no driver for the node, or
+allocates a message whose address is outside the window.  The choice is made once per bridge.  A
+module therefore always provides its own slots too, if it has any.
+
 There must be at least one inbound window, or the library refuses the bridge.  The bus address
 minus the 68k address of the first is the offset drivers get as `PRM_DMAOffset`, so it has to be
 the same in all of them.
@@ -887,7 +909,7 @@ the same in all of them.
 What stays on which side:
 
 - **The library** does everything that is PCI: enumeration, BARs, the INTx pin swizzle through
-  bridges, the pool of message slots, programming a device's MSI or MSI-X capability, and
+  bridges, allocating messages, programming a device's MSI or MSI-X capability, and
   which server serves which vector.  It reads and writes configuration space itself through
   the pointer `HBMapConfig` returns, under its semaphore.
 - **The module** does everything that is the bridge: its registers, its device-tree node, the

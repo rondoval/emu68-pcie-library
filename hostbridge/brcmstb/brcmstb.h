@@ -4,13 +4,17 @@
  * (Pi 5) modules share.
  *
  * The two bridges are one design in two generations.  What differs is
- * collected in a struct brcm_pcie_cfg, one per module (the SoC file defines
- * brcm_pcie_soc, and brcm_soc.h beside it its per-bridge state, so these
- * sources are compiled once for each module): a few register offsets and values, and the steps that are
- * done differently, as functions.  brcmstb_windows.c reads the windows from the device tree; brcmstb.c runs the bring-up in the order
- * of Linux's drivers/pci/controller/pcie-brcmstb.c and calls them at their
- * place in it; brcmstb_irq.c is the interrupt side; brcmstb_lib.c makes the
- * whole a host bridge module (libraries/pcihostbridge.h).
+ * collected in a struct brcm_pcie_cfg: a few register offsets and values, and
+ * functions for the steps that are done differently.  Each module has one,
+ * brcm_pcie_soc, which its SoC file defines.  The module's own brcm_soc.h
+ * defines the state only that SoC needs.  These sources are therefore compiled
+ * once for each module:
+ *
+ *   brcmstb.c          the bring-up, in the order of Linux's
+ *                      drivers/pci/controller/pcie-brcmstb.c, and the shutdown
+ *   brcmstb_windows.c  reads the address windows from the device tree
+ *   brcmstb_irq.c      the bridge's interrupts
+ *   brcmstb_lib.c      the library of the module (libraries/pcihostbridge.h)
  */
 
 #ifndef _BRCMSTB_H
@@ -21,6 +25,8 @@
 #include <libraries/pcihostbridge.h>
 #include <types.h>
 #include <timing.h>
+#include <devtree.h>
+#include <intline.h>
 #include <brcmstb_regs.h>
 #include <brcm_soc.h> /* struct brcm_soc: the SoC file's own state, from the module's directory */
 
@@ -42,8 +48,8 @@ struct brcm_pcie;
  * @max_burst:    MISC_CTRL_MAX_BURST_SIZE field value, BURST_SIZE_*
  * @quirks:       BRCM_QUIRK_*
  * @describe:     Read the bridge's device-tree node into @pcie: reg_base,
- *                gen, ssc, msi_gic_irq, pin_gic_irq, the windows.  Negative
- *                when the node is not one this module drives.
+ *                gen, ssc, the windows.  Negative when the node is not one
+ *                this module drives.
  * @power_on:     Optional.  What must happen before the bridge can be reset.
  * @bridge_reset: Hold the bridge logic in reset (TRUE) or release it.
  * @perst:        Assert (TRUE) or release PERST#, the reset line to the device.
@@ -91,17 +97,22 @@ struct brcm_pcie
 	u8 *reg_base;	   /* the bridge's registers, as the 68k reaches them */
 	u32 gen;		   /* fastest link generation to negotiate, 0 = the bridge's default */
 	BOOL ssc;		   /* use spread-spectrum clocking */
-	s32 msi_gic_irq;   /* GIC interrupt of the MSI demux, -1 if none */
-	s32 pin_gic_irq[BRCM_INTX_PINS]; /* GIC interrupt of INTA..INTD, -1 if not wired */
 	struct PCIWindow outbound[BRCM_NUM_PCIE_OUT_WINS]; /* hb.hb_Outbound */
 	struct PCIWindow inbound; /* the one inbound window this stack uses, as the bridge is programmed */
 	struct PCIWindow reach;	  /* the 68k's RAM in it, where brcm_pcie_set_inbound() made hb.hb_Inbound point here */
+	struct PCIWindow message; /* the window to the block that receives messages; valid while hb.hb_MsgBlock is set */
 	struct brcm_soc soc; /* the SoC file's own */
 
 	/* Running state */
 	u32 hw_rev;					/* PCIE_MISC_REVISION */
-	struct Library *gic400Base; /* gic400.library, NULL if it could not be opened */
-	struct Interrupt msi_isr;	/* the demux server registered on msi_gic_irq */
+	struct int_service interrupts; /* the interrupt library in use, interrupt.library or gic400.library (intline.h) */
+	/* The bridge has one interrupt line for all its message slots, and a status
+	 * register that tells which slots are set.  Messages that hb.hb_MsgBlock
+	 * receives do not use it: each of those has a line of its own, which
+	 * pcie.library keeps with the device.  Number INT_LINE_NONE if there is none. */
+	struct int_line msi_line;
+	struct int_line pin_line[BRCM_INTX_PINS]; /* the lines of INTA..INTD; number INT_LINE_NONE if not wired */
+	struct Interrupt msi_isr;	/* the server on msi_line, which calls the servers of the slots */
 	struct Interrupt *servers[BRCM_MSI_SLOTS]; /* server of each bound MSI slot */
 };
 
@@ -117,6 +128,14 @@ static inline void brcm_window_set_u64(ULONG *pair, u64 value)
 	pair[1] = (ULONG)value;
 }
 
+/** brcm_window_set() - set the addresses and the size of a window; pw_Flags and pw_Virtual stay as they are */
+static inline void brcm_window_set(struct PCIWindow *window, u64 bus, u64 cpu, u64 size)
+{
+	brcm_window_set_u64(window->pw_BusAddr, bus);
+	brcm_window_set_u64(window->pw_CPUAddr, cpu);
+	brcm_window_set_u64(window->pw_Size, size);
+}
+
 /* ---- brcmstb.c: bring-up, shutdown, configuration access ---- */
 
 /**
@@ -129,21 +148,19 @@ struct brcm_pcie *brcm_pcie_attach(struct ExecBase *SysBase, APTR node);
 void brcm_pcie_detach(struct brcm_pcie *pcie);
 
 /**
+ * brcm_pcie_encode_ibar_size() - encode the size of an inbound window for its CONFIG_LO register
+ * @size: The size in bytes, a power of two from 4 KiB to 64 GiB
+ * Return: the value of the SIZE field; 0, which disables the window, for any other size.
+ */
+u32 brcm_pcie_encode_ibar_size(u64 size);
+
+/**
  * brcm_pcie_map_config() - configuration space of a function
  * @bus:   0 = the root port itself, 1.. = behind it
  * @devfn: device << 3 | function
  * Return: its 4 KiB, or NULL when unreachable; valid until the next call.
  */
 APTR brcm_pcie_map_config(struct brcm_pcie *pcie, ULONG bus, ULONG devfn);
-
-/**
- * brcm_pcie_describe_interrupts() - read the bridge's interrupts from its node
- * @pcie:           The bridge; msi_gic_irq and pin_gic_irq are set, -1 for one
- *                  the tree does not lead to a GIC-400
- * @DeviceTreeBase: devicetree.resource
- * @node:           The bridge's node
- */
-void brcm_pcie_describe_interrupts(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node);
 
 /* ---- brcmstb_windows.c: the windows, from a tree with "guest-ranges" ---- */
 
@@ -206,6 +223,24 @@ s32 brcm_pcie_set_inbound(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node
 						  brcm_find_ram_fn find_ram);
 
 /**
+ * brcm_pcie_describe_message_window() - find the interrupt controller that can receive the bridge's messages
+ * @pcie:           The bridge; its hb.hb_MsgBlock and hb.hb_MsgWindow are set if there is one
+ * @DeviceTreeBase: devicetree.resource, version 2 or later
+ * @node:           The bridge's node
+ *
+ * The "msi-parent" property of @node refers to the node of what receives the
+ * devices' message interrupts.  If that is not the bridge itself, the bridge
+ * has to forward the devices' writes to that block.  The inbound window for
+ * this is a record of "dma-ranges", in addition to the one for the RAM.  Its
+ * CPU address is the block's first "reg" address, which is how the record is
+ * recognised.
+ *
+ * Without such a record, or if the bridge cannot be programmed with it, both
+ * fields stay NULL and the bridge's own message slots are used.
+ */
+void brcm_pcie_describe_message_window(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node);
+
+/**
  * brcm_pcie_describe_outbound() - read the outbound windows: each memory record of "ranges"
  * @pcie:           The bridge; its outbound windows are set
  * @DeviceTreeBase: devicetree.resource
@@ -230,18 +265,25 @@ BOOL brcm_pcie_link_up(const struct brcm_pcie *pcie);
 s32 brcm_pcie_mdio_read(struct brcm_pcie *pcie, u32 port, u32 regad, u32 *val);
 s32 brcm_pcie_mdio_write(struct brcm_pcie *pcie, u32 port, u32 regad, u16 wrdata);
 
-/* ---- brcmstb_irq.c: gic400, the MSI demux, the INTx lines ---- */
+/* ---- brcmstb_irq.c: the interrupt lines, the MSI demux ---- */
 
 /**
- * brcm_irq_open() - open gic400.library and start the MSI demux
+ * brcm_irq_open() - find the bridge's interrupt lines and enable its message slots
+ * @pcie:           The bridge
+ * @DeviceTreeBase: devicetree.resource
+ * @node:           The bridge's node
  *
- * Sets hb.hb_MsgSlots when the demux runs.  Without gic400.library, or
- * without an MSI interrupt in the device tree, the bridge still works: it
- * then has no interrupt sources, and drivers must poll.
+ * Opens the library that manages interrupts (intline.h): interrupt.library, or
+ * gic400.library on an Emu68 that does not have it.
+ *
+ * On success hb.hb_MsgSlots is set.  Failures are not reported to the caller,
+ * because the bridge works without interrupts: if the MSI line is missing,
+ * only the pins can be used, and without a library there are no interrupts at
+ * all and drivers have to poll.
  */
-void brcm_irq_open(struct brcm_pcie *pcie);
+void brcm_irq_open(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node);
 
-/** brcm_irq_close() - stop the demux and close gic400.library */
+/** brcm_irq_close() - disable the message slots and close the interrupt library */
 void brcm_irq_close(struct brcm_pcie *pcie);
 
 /* HBAddIntServer(), HBRemIntServer(), HBSetIntMask() */

@@ -9,7 +9,7 @@
  *
  *   struct pci_region     — one address-translation window (I/O, MEM, or prefetch)
  *   struct pci_device_id  — vendor/device/class match record for driver probe tables
- *   struct pci_controller — per-root-complex state (MMIO window, regions, MSI, buses)
+ *   struct pci_controller — one host bridge: its regions, message interrupts and buses
  *   struct pci_bus        — one PCI bus segment within a controller
  *   struct pci_device     — one enumerated PCI function
  *
@@ -28,6 +28,7 @@
 #include <timing.h>
 #include <libraries/pcie.h> /* PCI_IRQ_*: the values of pci_device.active.mode */
 #include <libraries/pcihostbridge.h>
+#include <libraries/interrupt.h> /* struct InterruptMessage */
 
 #if defined(__INTELLISENSE__)
 #define asm(x)
@@ -39,7 +40,7 @@
 #define CONFIG_PHYS_64BIT /* CPU physical addresses are 64-bit (phys_addr_t = u64) */
 // #define CONFIG_PCI_MAP_SYSTEM_MEMORY     /* define if Fast RAM has a 1:1 virt-to-phys mapping */
 #define CONFIG_NR_DRAM_BANKS 4 /* number of Fast RAM regions exposed to the allocator (Pi4 has 3 + 1 reserved) */
-#define MSI_MAX_VECTORS 32	   /* size of the message-slot pool (a 32-bit map); a bridge with more slots is used up to this many */
+#define MSI_MAX_VECTORS 32	   /* most vectors of one device, which is MSI's limit; also the most message slots used of a bridge */
 
 typedef uint64_t u64;
 
@@ -128,8 +129,8 @@ struct pci_device_id
  * The bridge itself is driven by a host bridge module (libraries/
  * pcihostbridge.h): @host is that module's library base and @hb what its
  * HBAttach() returned.  Everything else here is PCI: the address regions
- * devices are placed in, the buses found behind the bridge, and the pool of
- * the bridge's message-interrupt slots.
+ * devices are placed in, the buses found behind the bridge, and what receives
+ * the devices' message interrupts (pci_msg.h).
  */
 struct pci_controller
 {
@@ -150,8 +151,11 @@ struct pci_controller
 	u32 bus_number_base; /* bus number of the root bus; non-zero when multiple controllers share the bus-number space */
 	u32 bus_number_last; /* highest bus number assigned so far during enumeration */
 
-	u32 msi_slots; /* message slots in the pool: hb->hb_MsgSlots, at most MSI_MAX_VECTORS */
-	u32 msi_used;  /* bitmap of reserved slots (bit i = slot i allocated) */
+	/* Message interrupts, private to pci_msg.c except for msg_receiver */
+	struct Library *interrupt_base; /* interrupt.library if hb->hb_MsgBlock receives the messages; NULL if the bridge does */
+	const char *msg_receiver;		/* name of what receives them, for display: the block's device-tree node or the bridge */
+	u32 slot_count;					/* number of the bridge's message slots that are used: hb_MsgSlots, at most MSI_MAX_VECTORS */
+	u32 slots_used;					/* bitmap of the allocated slots; bit n is slot n */
 
 	struct pci_bus *root_bus; /* the bridge's own bus, first in buses */
 	struct MinList buses;	  /* doubly-linked list of all pci_bus structs reachable from this controller */
@@ -262,7 +266,7 @@ struct pci_device
 	{
 		u32 mode;					/* PCI_IRQ_INTX, PCI_IRQ_MSI or PCI_IRQ_MSIX; 0 when idle */
 		u16 nvec;					/* number of vectors allocated */
-		s32 slots[MSI_MAX_VECTORS]; /* the bridge's message slot per vector (MSI and MSI-X only) */
+		struct InterruptMessage messages[MSI_MAX_VECTORS]; /* the message of each vector (MSI and MSI-X only), from pci_msg.h */
 		struct Interrupt *servers[MSI_MAX_VECTORS]; /* the server attached to each vector, NULL if none (INTx: vector 0) */
 	} active;
 

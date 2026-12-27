@@ -3,7 +3,7 @@
 # reach. No debug definitions here: nothing answers at the debug port under vamos.
 find_package(Emu68Common 3.0 CONFIG REQUIRED)
 find_package(GIC400 1.3 CONFIG REQUIRED)
-find_package(InterruptLibrary 2.0 CONFIG REQUIRED)
+find_package(InterruptLibrary 2.1 CONFIG REQUIRED)
 
 # LogicBridge: what the BCM2711's module, and the code both modules share, read from the tree.
 emu68_logic_program(LogicBridge

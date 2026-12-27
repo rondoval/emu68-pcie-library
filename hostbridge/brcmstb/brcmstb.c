@@ -185,11 +185,8 @@ static void brcm_pcie_setup_misc_ctrl(struct brcm_pcie *pcie)
 					  MISC_CTRL_PCIE_RCB_MPS_MODE_MASK | MISC_CTRL_PCIE_RCB_64B_MODE_MASK);
 }
 
-/*
- * The SIZE field of an inbound window's CONFIG_LO register is not linear.
- * Linux: brcm_pcie_encode_ibar_size().
- */
-static u32 brcm_pcie_encode_ibar_size(u64 size)
+/* Described in brcmstb.h.  Linux: brcm_pcie_encode_ibar_size(). */
+u32 brcm_pcie_encode_ibar_size(u64 size)
 {
 	u32 log2_in = log2_floor_u64(size);
 
@@ -432,26 +429,6 @@ static void brcm_pcie_turn_off(struct brcm_pcie *pcie)
 		brcm_pcie_soc.bridge_reset(pcie, TRUE);
 }
 
-/* ---- device tree ---- */
-
-/* "interrupts" of a bridge's node: the first is the bridge's own, the second the MSI line */
-#define BRCM_DT_INTERRUPT_MSI 1
-
-void brcm_pcie_describe_interrupts(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node)
-{
-	pcie->msi_gic_irq = DT_GetInterrupt(DeviceTreeBase, node, BRCM_DT_INTERRUPT_MSI);
-
-	/* The bridges wire the pins alike for every device, so device 0 stands for all */
-	for (u32 pin = 1; pin <= BRCM_INTX_PINS; pin++)
-	{
-		struct dt_interrupt line;
-
-		pcie->pin_gic_irq[pin - 1] = DT_ResolvePciInterrupt(DeviceTreeBase, node, 0, pin, &line)
-										 ? DT_GetGicNumber(DeviceTreeBase, &line)
-										 : -1;
-	}
-}
-
 /* ---- attach and detach ---- */
 
 struct brcm_pcie *brcm_pcie_attach(struct ExecBase *SysBase, APTR node)
@@ -540,7 +517,7 @@ struct brcm_pcie *brcm_pcie_attach(struct ExecBase *SysBase, APTR node)
 	}
 
 	brcm_pcie_setup_root_port_late(pcie);
-	brcm_irq_open(pcie);
+	brcm_irq_open(pcie, DeviceTreeBase, node);
 	return pcie;
 
 fail_off:

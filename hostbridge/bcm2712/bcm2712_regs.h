@@ -66,7 +66,8 @@
 /* UBUS remap LO of inbound window @bar; HI is 4 above */
 #define PCIE_MISC_UBUS_BAR_CONFIG_REMAP(bar) \
 	((bar) <= 3 ? PCIE_MISC_UBUS_BAR1_CONFIG_REMAP + 8 * ((bar) - 1) : PCIE_MISC_UBUS_BAR4_CONFIG_REMAP + 8 * ((bar) - 4))
-#define BRCM_INBOUND_BAR_IN_USE 2 /* the window brcmstb.c programs */
+#define BRCM_INBOUND_BAR_IN_USE 2 /* the window for the RAM, which brcmstb.c programs */
+#define BCM2712_MESSAGE_BAR 3	  /* the window to the interrupt controller that receives the messages */
 
 /*
  * Quality of service on the AXI side: the bridge can give each PCIe traffic

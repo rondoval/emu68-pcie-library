@@ -61,4 +61,21 @@
  */
 #define PRM_DMAWindow 0x6EDA0101
 
+/*
+ * Get only: the name of the hardware that receives the device's message
+ * interrupts (MSI, MSI-X).  ti_Data points to a CONST_STRPTR that receives the
+ * name.  The string stays valid while the library is open.
+ *
+ * The name is the host bridge's if the bridge receives the messages itself.
+ * If a separate interrupt controller does, it is the name of that controller's
+ * device-tree node, "msi-controller@1000131000" for the connector of a Pi 5.
+ *
+ * The name is for display only, lspci prints it.  Drivers do not need it.  A
+ * version of pcie.library without this tag does not change the variable:
+ *
+ *     CONST_STRPTR receiver = NULL;
+ *     GetBoardAttrs(dev, PRM_MessageController, (ULONG)&receiver, TAG_DONE);
+ */
+#define PRM_MessageController 0x6EDA0102
+
 #endif /* LIBRARIES_PCIE_H */

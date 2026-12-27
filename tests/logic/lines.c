@@ -8,6 +8,8 @@
  * numbers are the GIC's plus NUMBER_SHIFT, so that a number shows which library made it.
  * The bridge's registers are a block of RAM.
  *
+ * interrupts= prints msi and pin.1 to pin.4 (INTA to INTD): the lines found, -1 for none.
+ *
  * lines= prints:
  *
  *     library     the library whose calls the module made: interrupt, gic400 or none
@@ -343,6 +345,60 @@ static LONG line_of(const struct Interrupt *server)
 }
 
 /**
+ * open_bridge() - Have the module take a node's interrupts, with the bridge's registers in RAM.
+ * @bridge: the bridge; everything in it is overwritten.
+ * @operands: the node's path.
+ *
+ * Return: FALSE without a tree or a node there.
+ */
+static BOOL open_bridge(struct brcm_pcie *bridge, const char *operands)
+{
+    struct Library *DeviceTreeBase = served_tree();
+    APTR node = DeviceTreeBase != NULL && operands != NULL ? DT_OpenKey((CONST_STRPTR)operands) : NULL;
+
+    if (node == NULL)
+        return FALSE;
+
+    model_libraries();
+    model.called = "none";
+    memset(model.registers, 0, sizeof(model.registers));
+    memset(bridge, 0, sizeof(*bridge));
+    bridge->sysBase = logic_exec();
+    bridge->reg_base = model.registers;
+    bridge->hb.hb_Name = (CONST_STRPTR) "bridge";
+    brcm_irq_open(bridge, DeviceTreeBase, node);
+    return TRUE;
+}
+
+/**
+ * step_interrupts() - Print the lines the module finds for a node's interrupts.
+ * @context: unused.
+ * @prefix: the step's prefix.
+ * @operands: the node's path.
+ *
+ * Return: FALSE without a tree or a node there.
+ */
+BOOL step_interrupts(void *context, const char *prefix, const char *operands)
+{
+    static struct brcm_pcie bridge;
+    char key[LOGIC_KEY_TEXT];
+
+    (void)context;
+    if (!open_bridge(&bridge, operands))
+        return FALSE;
+
+    logic_key(key, prefix, ".msi");
+    kv_num(key, (LONG)bridge.msi_line.number); /* INT_LINE_NONE is -1 */
+    for (ULONG pin = 1; pin <= BRCM_INTX_PINS; pin++)
+    {
+        logic_key(key, prefix, ".pin.%lu", (unsigned long)pin);
+        kv_num(key, (LONG)bridge.pin_line[pin - 1].number);
+    }
+    brcm_irq_close(&bridge);
+    return TRUE;
+}
+
+/**
  * step_lines() - Take a node's interrupts as the module does, and give them back.
  * @context: unused.
  * @prefix: the step's prefix.
@@ -355,24 +411,11 @@ BOOL step_lines(void *context, const char *prefix, const char *operands)
     static struct brcm_pcie bridge;
     static struct Interrupt first, second;
     const ULONG inta = PCIHB_INT_PIN(0, 1);
-    struct Library *DeviceTreeBase = served_tree();
-    APTR node = DeviceTreeBase != NULL && operands != NULL ? DT_OpenKey((CONST_STRPTR)operands) : NULL;
     char key[LOGIC_KEY_TEXT];
 
     (void)context;
-    if (node == NULL)
+    if (!open_bridge(&bridge, operands))
         return FALSE;
-
-    model_libraries();
-    model.called = "none";
-    memset(model.registers, 0, sizeof(model.registers));
-    memset(&bridge, 0, sizeof(bridge));
-    bridge.sysBase = logic_exec();
-    bridge.reg_base = model.registers;
-    bridge.hb.hb_Name = (CONST_STRPTR) "bridge";
-
-    brcm_pcie_describe_interrupts(&bridge, DeviceTreeBase, node);
-    brcm_irq_open(&bridge, DeviceTreeBase);
 
     const struct Served *demux = served_by(&bridge.msi_isr);
     logic_print_number(prefix, ".slots", bridge.hb.hb_MsgSlots);

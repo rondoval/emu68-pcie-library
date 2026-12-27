@@ -119,7 +119,7 @@ static u8 *bcm2712_outbound(APTR DeviceTreeBase, APTR node, const struct dt_pci_
 static s32 bcm2712_describe_windows(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node)
 {
 	struct dt_pci_ranges it;
-	struct dt_pci_range dma; /* the first record only: the bridge gets one window */
+	struct dt_pci_range dma; /* the first record: the RAM */
 	s32 ret = -EINVAL;
 
 	if (dt_pci_ranges_open(DeviceTreeBase, node, "dma-ranges", &it) && dt_pci_ranges_next(&it, &dma))
@@ -129,6 +129,7 @@ static s32 bcm2712_describe_windows(struct brcm_pcie *pcie, APTR DeviceTreeBase,
 		Kprintf("[pcie] %s: dma-ranges gives no usable window\n", pcie->hb.hb_Name);
 		return ret;
 	}
+	brcm_pcie_describe_message_window(pcie, DeviceTreeBase, node);
 	return brcm_pcie_describe_outbound(pcie, DeviceTreeBase, node, bcm2712_outbound);
 }
 
@@ -270,12 +271,10 @@ static s32 bcm2712_describe(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR no
 			pcie->soc.qos_map[i] = map[i];
 	}
 
-	brcm_pcie_describe_interrupts(pcie, DeviceTreeBase, node);
-
 	bcm2712_describe_resets(pcie, DeviceTreeBase, node);
 
-	Kprintf("[pcie] %s: registers 0x%08lx, window 0x%08lx, generation %ld, MSI interrupt %ld\n", pcie->hb.hb_Name,
-			(ULONG)pcie->reg_base, (ULONG)pcie->outbound[0].pw_Virtual, pcie->gen, pcie->msi_gic_irq);
+	Kprintf("[pcie] %s: registers 0x%08lx, window 0x%08lx, generation %ld\n", pcie->hb.hb_Name,
+			(ULONG)pcie->reg_base, (ULONG)pcie->outbound[0].pw_Virtual, pcie->gen);
 	return 0;
 }
 
@@ -373,36 +372,64 @@ static s32 bcm2712_setup_pll(struct brcm_pcie *pcie)
 }
 
 /*
- * Finish the inbound window brcmstb.c programmed (RC_BAR2).
+ * Set the UBUS remap of inbound window @bar: the CPU address that the start of
+ * the window maps to, and the bit that enables the access.
  *
- * In this family every inbound window also has a UBUS remap: the CPU address
- * its start maps to, with an enable bit.  It must be written whole.  The
- * Pi's bootloader leaves its own address there, and enabling the access
- * without replacing that sends every DMA transfer to the bootloader's
+ * Every inbound window of this bridge has such a register pair.  Both registers
+ * must be written completely.  The Pi's bootloader leaves its own address in
+ * them, and setting only the enable bit would send every DMA transfer to that
  * address instead of the buffer.
+ */
+static void bcm2712_set_remap(struct brcm_pcie *pcie, u32 bar, u64 cpu)
+{
+	u8 *remap = brcm_reg(pcie, PCIE_MISC_UBUS_BAR_CONFIG_REMAP(bar));
+
+	mmio_write32((u64_lo32(cpu) & UBUS_BAR_CONFIG_REMAP_ADDR_MASK) | UBUS_BAR_CONFIG_REMAP_ACCESS_EN_MASK, remap);
+	mmio_write32(u64_hi32(cpu), remap + 4);
+}
+
+/*
+ * Program the inbound window to the interrupt controller that receives the
+ * messages (hb_MsgBlock).  A device's write to the window's PCI address then
+ * reaches that controller's registers.
+ */
+static void bcm2712_setup_message_window(struct brcm_pcie *pcie)
+{
+	const u64 bus = brcm_window_u64(pcie->message.pw_BusAddr);
+	const u64 cpu = brcm_window_u64(pcie->message.pw_CPUAddr);
+	const u32 size = brcm_pcie_encode_ibar_size(brcm_window_u64(pcie->message.pw_Size));
+	u8 *config = brcm_reg(pcie, PCIE_MISC_RC_BAR_CONFIG_LO(BCM2712_MESSAGE_BAR));
+
+	mmio_write32((u64_lo32(bus) & ~(u32)RC_BAR_CONFIG_LO_SIZE_MASK) | size, config);
+	mmio_write32(u64_hi32(bus), config + 4);
+	bcm2712_set_remap(pcie, BCM2712_MESSAGE_BAR, cpu);
+	Kprintf("[pcie] %s: writes to PCI address 0x%lx%08lx are forwarded to 0x%lx%08lx for message interrupts\n",
+			pcie->hb.hb_Name, u64_hi32(bus), u64_lo32(bus), u64_hi32(cpu), u64_lo32(cpu));
+}
+
+/*
+ * Set up all inbound windows.  brcmstb.c has programmed the one for the RAM
+ * (RC_BAR2), which only needs its remap.  The message window is programmed if
+ * the device tree has one.
  *
- * The other nine windows are switched off, size and remap both: brcmstb.c
- * knows only the three a BCM2711 has, and nothing must stay open from a
- * boot from this port.
+ * All others are disabled, with both their size and their remap: brcmstb.c
+ * handles only the three windows a BCM2711 has, and the bootloader may have
+ * used more of them to boot from this port.
  * Linux: set_inbound_win_registers().
  */
 static void bcm2712_setup_inbound(struct brcm_pcie *pcie)
 {
-	u64 cpu = brcm_window_u64(pcie->inbound.pw_CPUAddr);
-
 	for (u32 bar = 1; bar <= BCM2712_NUM_INBOUND_WINS; bar++)
 	{
-		void *remap = brcm_reg(pcie, PCIE_MISC_UBUS_BAR_CONFIG_REMAP(bar));
-
 		if (bar == BRCM_INBOUND_BAR_IN_USE)
+			bcm2712_set_remap(pcie, bar, brcm_window_u64(pcie->inbound.pw_CPUAddr));
+		else if (bar == BCM2712_MESSAGE_BAR && pcie->hb.hb_MsgBlock != NULL)
+			bcm2712_setup_message_window(pcie);
+		else
 		{
-			mmio_write32((u64_lo32(cpu) & UBUS_BAR_CONFIG_REMAP_ADDR_MASK) | UBUS_BAR_CONFIG_REMAP_ACCESS_EN_MASK, remap);
-			mmio_write32(u64_hi32(cpu), (u8 *)remap + 4);
-			continue;
+			mmio_clear32(brcm_reg(pcie, PCIE_MISC_RC_BAR_CONFIG_LO(bar)), RC_BAR_CONFIG_LO_SIZE_MASK);
+			mmio_clear32(brcm_reg(pcie, PCIE_MISC_UBUS_BAR_CONFIG_REMAP(bar)), UBUS_BAR_CONFIG_REMAP_ACCESS_EN_MASK);
 		}
-
-		mmio_clear32(brcm_reg(pcie, PCIE_MISC_RC_BAR_CONFIG_LO(bar)), RC_BAR_CONFIG_LO_SIZE_MASK);
-		mmio_clear32(remap, UBUS_BAR_CONFIG_REMAP_ACCESS_EN_MASK);
 	}
 }
 

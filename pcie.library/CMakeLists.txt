@@ -10,6 +10,7 @@ set(VERSTRING "$VER: ${PROJECT_NAME} ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_
 string(REGEX REPLACE "\\.library$" "" LIBRARY_BASENAME "${PROJECT_NAME}")
 
 # Dependencies
+find_package(InterruptLibrary 2.1 CONFIG REQUIRED) # headers only: the library is in Emu68's ROM
 find_package(Emu68Common 3.0 CONFIG REQUIRED) # 3.0: the major version; 2.5: be32(), __be32; 2.1: emu68_sfd_headers()
 
 # SFD -> clib/inline/pragmas/proto headers (emu68-common's emu68_sfd_headers)
@@ -100,6 +101,7 @@ add_dependencies(pcie_headers pcie_library_sfd_headers)
 target_link_libraries(pcie_library
     PRIVATE
         Emu68Common::common
+        InterruptLibrary::interrupt_headers    # pci_msg.c: message interrupts received outside the bridge
         gcc
 )
 

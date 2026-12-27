@@ -18,6 +18,7 @@
 /* PCI capability IDs, EA fields, extended cap IDs */
 #include <libraries/pci_constants.h>
 #include <libraries/pcitags.h>
+#include <libraries/pcie.h>
 
 #ifndef PCI_HEADER_TYPE_MASK
 #define PCI_HEADER_TYPE_MASK 0x7f
@@ -85,9 +86,11 @@ static void print_device(struct pci_dev *dev)
 {
     ULONG bus_num = 0;
     ULONG owner_ptr = 0;
+    CONST_STRPTR receiver = NULL; /* stays NULL with a pcie.library that does not know the tag */
     struct TagItem tags[] = {
         {PRM_BusNumber,  (ULONG)&bus_num},
         {PRM_BoardOwner, (ULONG)&owner_ptr},
+        {PRM_MessageController, (ULONG)&receiver},
         {TAG_DONE, 0}
     };
     GetBoardAttrsA(dev, tags);
@@ -103,6 +106,8 @@ static void print_device(struct pci_dev *dev)
         CONST_STRPTR owner_name = (CONST_STRPTR)((struct Node *)owner_ptr)->ln_Name;
         Printf((CONST_STRPTR) "  Owner: %s\n", (ULONG)owner_name);
     }
+    if (receiver != NULL)
+        Printf((CONST_STRPTR) "  Message interrupts (MSI, MSI-X) received by: %s\n", (ULONG)receiver);
     list_bars(dev);
 }
 
