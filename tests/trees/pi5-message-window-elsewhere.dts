@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * pi5-message-window-elsewhere.dts - no board: the slot's port has a second record, but it leads to the
+ * registers of MIP0, which is not the block its "msi-parent" names.
+ */
+/include/ "pi5-guest.dts"
+
+/ {
+	axi {
+		pcie@1000110000 {       /* #address-cells = <3>, #size-cells = <2> */
+			dma-ranges = <0x03000000 0x00 0x00000000  0x00 0x00000000  0x0 0x80000000>,
+			             <0x03000000 0xff 0xfffff000  0x10 0x00130000  0x0 0x00001000>;
+		};
+	};
+};

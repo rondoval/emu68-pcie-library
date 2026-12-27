@@ -6,7 +6,7 @@
  *
  *     LogicBridge2712 tree=<file> <step>...
  *
- * The steps of describe.h, and:
+ * The steps of describe.h and lines.h, and:
  *
  *     register=<address>,<value>  what a register outside the bridge reads as; any other
  *                                 reads as 0. Before describe=
@@ -22,6 +22,7 @@
 #include <emu68test/logic.h>
 
 #include "describe.h"
+#include "lines.h"
 
 #define REGISTERS_MAX 4u /* the slot's power needs three */
 
@@ -105,6 +106,8 @@ static const struct LogicStep steps[] = {
     {"tree", step_tree},
     {"describe", step_describe},
     {"interrupts", step_interrupts},
+    {"libraries", step_libraries},
+    {"lines", step_lines},
     {"register", step_register},
     {"details", step_details},
 };

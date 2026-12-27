@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * pi5-message-window.dts - the Pi 5 with "guest-ranges" as an Emu68 writes it that keeps the firmware's record
+ * for the slot's message interrupts: PCI address 0xff_fffff000 leads to the registers of MIP1, the block the
+ * port's "msi-parent" names.
+ */
+/include/ "pi5-guest.dts"
+
+/ {
+	axi {
+		pcie@1000110000 {       /* #address-cells = <3>, #size-cells = <2> */
+			dma-ranges = <0x03000000 0x00 0x00000000  0x00 0x00000000  0x0 0x80000000>,
+			             <0x03000000 0xff 0xfffff000  0x10 0x00131000  0x0 0x00001000>;
+		};
+	};
+};

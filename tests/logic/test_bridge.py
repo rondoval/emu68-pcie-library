@@ -105,6 +105,32 @@ def test_the_slot_s_power_is_left_alone(bridge2712, tree, registers):
     assert (step["found"], int(details["slot_power"])) == ("yes", 0)
 
 
+MIP1_PCI, MIP1_REGISTERS, MIP_BYTES = 0xFF_FFFFF000, 0x10_00131000, 0x1000
+
+
+def test_the_record_for_the_block_that_takes_the_slot_s_messages_becomes_a_window(bridge2712):
+    """Beside the RAM's record: a device's write to that PCI address goes on to MIP1's registers. The window for
+    the RAM is as without it."""
+    step, _ = bridge2712("pi5-message-window", SLOT_ON)
+    assert step["found"] == "yes"
+    assert window(step, "message.0") == (MIP1_PCI, MIP1_REGISTERS, 0, MIP_BYTES) and "message.1" not in step
+    assert window(step, "inbound.0") == (RAM, RAM, RAM, 0x77000000) and "inbound.1" not in step
+    assert window(step, "programmed")[:2] + window(step, "programmed")[3:] == (0, 0, 2 * GIB)
+
+
+@pytest.mark.parametrize("tree", [
+    "pi5-no-message-window",            # an Emu68 that drops the record
+    "pi5-message-window-elsewhere",     # a record that leads to another block than "msi-parent" names
+])
+def test_without_a_record_for_that_block_the_port_passes_no_messages_on(bridge2712, tree):
+    step, _ = bridge2712(tree, SLOT_ON)
+    assert step["found"] == "yes" and "message.0" not in step
+
+
+def test_the_cm4_s_bridge_takes_its_messages_itself_and_has_no_such_window(bridge):
+    assert "message.0" not in bridge("cm4-guest", f"describe={CM4}")
+
+
 def test_the_pi5_s_window_with_the_ram_elsewhere_on_the_bus(bridge2712):
     step, _ = bridge2712("pi5-ram-moved")
     assert step["found"] == "yes"
@@ -152,3 +178,52 @@ def test_the_range_that_has_the_ram_inside_the_window_counts(bridge):
                                   "window-over-msi", "ram-outside", "no-outbound"])
 def test_a_tree_the_bridge_cannot_follow_is_refused(bridge, tree):
     assert bridge(tree, f"describe={CM4}")["found"] == "no"
+
+
+# What HBAddIntServer() answers: pcihostbridge.h
+OK, BUSY, NO_INTERRUPT = 0, -1, -2
+SHIFT = 1000                # what the model of interrupt.library adds to a number of the GIC
+
+
+@pytest.fixture
+def lines(logic_program, blobs):
+    """A bridge's interrupt lines, taken as its module takes them on an Emu68 with the given interrupt library."""
+    def run(program: str, tree: str, node: str, libraries: str) -> dict[str, str]:
+        return logic_program(program).run(
+            f"tree=TREES:{tree}.dtb", f"libraries={libraries}", f"lines={node}", volumes={"TREES": blobs}).steps()[-1]
+    return run
+
+
+BRIDGES = [("LogicBridge", "cm4-guest", CM4, 180, 175), ("LogicBridge2712", "pi5-guest", PI5, 256, 251)]
+
+
+@pytest.mark.parametrize("program, tree, node, msi, inta", BRIDGES)
+def test_with_interrupt_library_the_lines_are_its_own_and_a_pin_is_shared(lines, program, tree, node, msi, inta):
+    """The numbers are the library's, not the GIC's, and two devices on one pin both get a server."""
+    step = lines(program, tree, node, "interrupt")
+    assert (step["library"], int(step["slots"]), step["receiving"]) == ("interrupt", 32, "yes")
+    assert (int(step["msi"]), step["level"]) == (SHIFT + msi, "yes")
+    assert (int(step["first"]), int(step["second"])) == (OK, OK)
+    assert (int(step["pin"]), int(step["shared"])) == (SHIFT + inta, 2)
+    assert (int(step["left"]), int(step["open"])) == (0, 0)
+
+
+@pytest.mark.parametrize("program, tree, node, msi, inta", BRIDGES)
+def test_with_gic400_library_alone_a_pin_has_one_server(lines, program, tree, node, msi, inta):
+    """An Emu68 without interrupt.library: the GIC's numbers, and the second device on a pin is refused."""
+    step = lines(program, tree, node, "gic400")
+    assert (step["library"], int(step["slots"]), step["receiving"]) == ("gic400", 32, "yes")
+    assert (int(step["msi"]), step["level"]) == (msi, "yes")
+    assert (int(step["first"]), int(step["second"])) == (OK, BUSY)
+    assert (int(step["pin"]), int(step["shared"])) == (inta, 1)
+    assert (int(step["left"]), int(step["open"])) == (0, 0)
+
+
+@pytest.mark.parametrize("program, tree, node, msi, inta", BRIDGES)
+def test_with_no_interrupt_library_the_bridge_has_no_interrupt(lines, program, tree, node, msi, inta):
+    """It offers no message slot, leaves the bridge's message reception off and refuses every server."""
+    step = lines(program, tree, node, "none")
+    assert (step["library"], int(step["slots"]), step["receiving"]) == ("none", 0, "no")
+    assert (int(step["msi"]), int(step["pin"])) == (-1, -1)
+    assert (int(step["first"]), int(step["second"])) == (NO_INTERRUPT, NO_INTERRUPT)
+    assert (int(step["left"]), int(step["open"])) == (0, 0)

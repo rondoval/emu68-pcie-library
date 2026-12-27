@@ -19,6 +19,27 @@
  *     tags                   GetBoardAttrsA() of the device
  *     unknown-tag            the same for a tag that does not exist, asked as PRM_DMAOffset is
  *     translate=<address>    pci_logic_to_physic_addr(), and pci_physic_to_logic_addr() of its answer
+ *
+ * Where the message interrupts come from (pci_msg.c). The calls a step makes into the host bridge
+ * module and into interrupt.library are printed as call.N:
+ *
+ *     slots=<count>          the bridge offers that many message slots of its own
+ *     window=<bus high>,<bus low>,<size>
+ *                            the bridge passes messages written to these PCI addresses on
+ *     intlib=<lines>,<address high>,<address low>
+ *                            there is an interrupt.library, whose controller for the node of
+ *                            "msi-parent" has that many message lines, the values from
+ *                            BLOCK_FIRST_VALUE on, written to that address; no lines: it has no
+ *                            controller for the node
+ *     choose=<node>          pci_msg_choose() for the bridge at that node
+ *     unchoose               pci_msg_release()
+ *     any=<count>            pci_msg_alloc_any(): the messages it got, message.N as
+ *                            "<token> <address> <value>"
+ *     block=<count>          pci_msg_alloc_block(), the same
+ *     give=<first>,<count>   pci_msg_free() of messages of the last answer
+ *     server=<index>         pci_msg_add_server() for a message of the last answer
+ *     unserver=<index>       pci_msg_rem_server()
+ *     mask=<index>,<masked>  pci_msg_set_mask()
  */
 
 #include <stdio.h>
@@ -31,6 +52,7 @@
 
 #include <exec/execbase.h>
 #include <pci_auto.h>
+#include <pci_msg.h>
 
 #include <emu68test/kv.h>
 #include <emu68test/logic.h>
@@ -45,7 +67,26 @@ enum CoreLvo : LONG
     LVO_RELEASE_SEMAPHORE = -570,
     LVO_OBTAIN_SEMAPHORE_SHARED = -678,
     LVO_HB_ATTACH = -30,
+    LVO_HB_ADD_INT_SERVER = -54,
+    LVO_HB_REM_INT_SERVER = -60,
+    LVO_HB_SET_INT_MASK = -66,
+    LVO_ADD_INTERRUPT_SERVER = -36,
+    LVO_REM_INTERRUPT_SERVER = -42,
+    LVO_ENABLE_INTERRUPT = -48,
+    LVO_DISABLE_INTERRUPT = -54,
+    LVO_ALLOC_INTERRUPT_MESSAGES = -90,
+    LVO_FREE_INTERRUPT_MESSAGES = -96,
 };
+
+#define INTERRUPT_SLOTS 16u      /* past FreeInterruptMessages, -96 */
+#define BLOCK_LINES_MAX 32u      /* message lines the fake controller can have */
+#define BLOCK_FIRST_NUMBER 1024u /* the library's number of its line 0 */
+#define BLOCK_FIRST_VALUE 8u     /* what a device writes for line 0 */
+#define SLOT_ADDRESS_LOW 0xFFFFFFFCu /* the bridge's own slots: one address, */
+#define SLOT_FIRST_VALUE 0x6540u /* and this value for slot 0 */
+#define CALLS_MAX 48u
+#define WINDOW_MSG_NUMBERS 3u    /* window= */
+#define INTLIB_NUMBERS 3u        /* intlib= */
 
 #define HOSTBRIDGE_SLOTS 11u     /* past HBSetIntMask, -66 */
 #define OPCODE_JMP_ABSOLUTE 0x4EF9u
@@ -74,7 +115,35 @@ struct Core
     struct pci_dev board;           /* what a driver holds */
     struct MemHeader ram[RAM_BLOCKS_MAX];
     ULONG ramCount;
+    struct PCIWindow messageWindow;
+    s32 tokens[MSI_MAX_VECTORS];    /* the last answer of any= or block= */
+    ULONG tokenCount;
+    struct Interrupt server;        /* what server= adds */
 };
+
+/* The fake interrupt.library and its one controller with message lines. */
+static struct Library *interruptBase;
+static BOOL interruptPresent;
+static ULONG blockLines;        /* 0: no controller for the node */
+static ULONG blockUsed;         /* bit n: line n is set aside */
+static ULONG blockAddress[2];   /* high, low */
+static APTR blockKey;           /* the node the last request named */
+
+/* What a step called, in order. */
+static char calls[CALLS_MAX][LOGIC_VALUE_TEXT];
+static ULONG callCount;
+
+/**
+ * note() - Record a call into the host bridge module or interrupt.library.
+ * @name: which.
+ * @first: its first number.
+ * @second: its second.
+ */
+static void note(const char *name, ULONG first, ULONG second)
+{
+    if (callCount < CALLS_MAX)
+        snprintf(calls[callCount++], LOGIC_VALUE_TEXT, "%s %lu %lu", name, (unsigned long)first, (unsigned long)second);
+}
 
 /* The modules opened and the nodes offered to them, in the order asked. */
 static char offers[OFFERS_MAX][LOGIC_VALUE_TEXT];
@@ -88,10 +157,16 @@ static LONG semaphoreNesting;
  * stub_open_library() - OpenLibrary(): every host bridge module there could be.
  * @name: the library's name.
  *
- * Return: the one fake module.
+ * Return: the one fake module; for interrupt.library the fake one of intlib=, NULL before that step.
  */
 static struct Library *stub_open_library(CONST_STRPTR name asm("a1"))
 {
+    if (strcmp((const char *)name, INTERRUPTNAME) == 0)
+    {
+        if (interruptPresent)
+            openModules++;
+        return interruptPresent ? interruptBase : NULL;
+    }
     strlcpy(openedModule, (const char *)name, sizeof(openedModule));
     openModules++;
     return moduleBase;
@@ -121,6 +196,196 @@ static struct PCIHostBridge *stub_attach(APTR node asm("a0"))
     if (offerCount < OFFERS_MAX)
         snprintf(offers[offerCount++], LOGIC_VALUE_TEXT, "%s %s", (const char *)DT_GetKeyName(node), openedModule);
     return NULL;
+}
+
+/**
+ * stub_hb_add() - HBAddIntServer(), recorded.
+ * @bridge: the bridge.
+ * @source: the source.
+ * @server: the server.
+ *
+ * Return: PCIHB_OK.
+ */
+static LONG stub_hb_add(struct PCIHostBridge *bridge asm("a0"), ULONG source asm("d0"), struct Interrupt *server asm("a1"))
+{
+    (void)bridge;
+    (void)server;
+    note("bridge-add", source, 0);
+    return PCIHB_OK;
+}
+
+/**
+ * stub_hb_rem() - HBRemIntServer(), recorded.
+ * @bridge: the bridge.
+ * @source: the source.
+ * @server: the server.
+ */
+static void stub_hb_rem(struct PCIHostBridge *bridge asm("a0"), ULONG source asm("d0"), struct Interrupt *server asm("a1"))
+{
+    (void)bridge;
+    (void)server;
+    note("bridge-rem", source, 0);
+}
+
+/**
+ * stub_hb_mask() - HBSetIntMask(), recorded.
+ * @bridge: the bridge.
+ * @source: the source.
+ * @masked: whether it is held back; a BOOL, so only the low word counts.
+ */
+static void stub_hb_mask(struct PCIHostBridge *bridge asm("a0"), ULONG source asm("d0"), ULONG masked asm("d1"))
+{
+    (void)bridge;
+    note("bridge-mask", source, (UWORD)masked != 0);
+}
+
+/**
+ * block_find_run() - Find a free block of the fake controller's lines.
+ * @count: how many, a power of two.
+ * @lines: receives them.
+ *
+ * The first line's value is a multiple of @count, as the library asks of a controller.
+ *
+ * Return: @count, or 0 when no such block is free.
+ */
+static ULONG block_find_run(ULONG count, ULONG *lines)
+{
+    for (ULONG first = (count - BLOCK_FIRST_VALUE % count) % count; first + count <= blockLines; first += count)
+    {
+        const ULONG mask = (count == BLOCK_LINES_MAX ? 0xFFFFFFFFUL : (1UL << count) - 1) << first;
+
+        if ((blockUsed & mask) != 0)
+            continue;
+        for (ULONG index = 0; index < count; index++)
+            lines[index] = first + index;
+        return count;
+    }
+    return 0;
+}
+
+/**
+ * block_find_any() - Find free lines of the fake controller.
+ * @count: how many are wanted.
+ * @lines: receives them.
+ *
+ * Return: how many were found, at most @count.
+ */
+static ULONG block_find_any(ULONG count, ULONG *lines)
+{
+    ULONG found = 0;
+
+    for (ULONG line = 0; line < blockLines && found < count; line++)
+    {
+        if ((blockUsed & 1UL << line) == 0)
+            lines[found++] = line;
+    }
+    return found;
+}
+
+/**
+ * stub_alloc_messages() - AllocInterruptMessages() of the fake controller, recorded.
+ * @key: the controller's node.
+ * @count: how many.
+ * @flags: INTMF_ flags.
+ * @messages: receives them.
+ *
+ * Return: INTERR_OK, INTERR_NO_CONTROLLER without lines, INTERR_NO_MESSAGES.
+ */
+static LONG stub_alloc_messages(APTR key asm("a0"), ULONG count asm("d0"), ULONG flags asm("d1"),
+                                struct InterruptMessage *messages asm("a1"))
+{
+    ULONG lines[BLOCK_LINES_MAX];
+
+    note("alloc", count, flags);
+    blockKey = key;
+    if (blockLines == 0)
+        return INTERR_NO_CONTROLLER;
+
+    const ULONG found = (flags & INTMF_BLOCK) != 0 ? block_find_run(count, lines) : block_find_any(count, lines);
+
+    if (found < count)
+        return INTERR_NO_MESSAGES;
+
+    for (ULONG index = 0; index < count; index++)
+    {
+        blockUsed |= 1UL << lines[index];
+        messages[index].im_Number = BLOCK_FIRST_NUMBER + lines[index];
+        messages[index].im_Flags = INTF_EDGE;
+        messages[index].im_AddressHigh = blockAddress[0];
+        messages[index].im_AddressLow = blockAddress[1];
+        messages[index].im_Data = BLOCK_FIRST_VALUE + lines[index];
+    }
+    return INTERR_OK;
+}
+
+/**
+ * stub_free_messages() - FreeInterruptMessages() of the fake controller, recorded.
+ * @messages: the messages.
+ * @count: how many.
+ *
+ * Return: INTERR_OK.
+ */
+static LONG stub_free_messages(CONST struct InterruptMessage *messages asm("a0"), ULONG count asm("d0"))
+{
+    for (ULONG index = 0; index < count; index++)
+    {
+        note("free", messages[index].im_Number, 0);
+        blockUsed &= ~(1UL << (messages[index].im_Number - BLOCK_FIRST_NUMBER));
+    }
+    return INTERR_OK;
+}
+
+/**
+ * stub_add_server() - AddInterruptServer(), recorded.
+ * @number: the line.
+ * @flags: INTF_ flags.
+ * @server: the server.
+ *
+ * Return: INTERR_OK.
+ */
+static LONG stub_add_server(ULONG number asm("d0"), ULONG flags asm("d1"), struct Interrupt *server asm("a1"))
+{
+    (void)server;
+    note("add", number, flags);
+    return INTERR_OK;
+}
+
+/**
+ * stub_rem_server() - RemInterruptServer(), recorded.
+ * @number: the line.
+ * @server: the server.
+ *
+ * Return: INTERR_OK.
+ */
+static LONG stub_rem_server(ULONG number asm("d0"), struct Interrupt *server asm("a1"))
+{
+    (void)server;
+    note("rem", number, 0);
+    return INTERR_OK;
+}
+
+/**
+ * stub_enable() - EnableInterrupt(), recorded.
+ * @number: the line.
+ *
+ * Return: INTERR_OK.
+ */
+static LONG stub_enable(ULONG number asm("d0"))
+{
+    note("enable", number, 0);
+    return INTERR_OK;
+}
+
+/**
+ * stub_disable() - DisableInterrupt(), recorded.
+ * @number: the line.
+ *
+ * Return: INTERR_OK.
+ */
+static LONG stub_disable(ULONG number asm("d0"))
+{
+    note("disable", number, 0);
+    return INTERR_OK;
 }
 
 /**
@@ -159,12 +424,27 @@ static void model(LONG lvo, APTR code)
  */
 static struct Core *core_create(void)
 {
-    static const struct FakeFunction moduleFunctions[] = {{LVO_HB_ATTACH, (APTR)stub_attach}};
+    static const struct FakeFunction moduleFunctions[] = {
+        {LVO_HB_ATTACH, (APTR)stub_attach},
+        {LVO_HB_ADD_INT_SERVER, (APTR)stub_hb_add},
+        {LVO_HB_REM_INT_SERVER, (APTR)stub_hb_rem},
+        {LVO_HB_SET_INT_MASK, (APTR)stub_hb_mask},
+    };
+    static const struct FakeFunction interruptFunctions[] = {
+        {LVO_ADD_INTERRUPT_SERVER, (APTR)stub_add_server},
+        {LVO_REM_INTERRUPT_SERVER, (APTR)stub_rem_server},
+        {LVO_ENABLE_INTERRUPT, (APTR)stub_enable},
+        {LVO_DISABLE_INTERRUPT, (APTR)stub_disable},
+        {LVO_ALLOC_INTERRUPT_MESSAGES, (APTR)stub_alloc_messages},
+        {LVO_FREE_INTERRUPT_MESSAGES, (APTR)stub_free_messages},
+    };
     static struct Core core;
     struct ExecBase *exec = logic_exec();
 
     moduleBase = fake_library_create("the hostbridge module", HOSTBRIDGE_SLOTS, sizeof(struct Library), NULL,
                                      moduleFunctions, LOGIC_COUNT_OF(moduleFunctions));
+    interruptBase = fake_library_create(INTERRUPTNAME, INTERRUPT_SLOTS, sizeof(struct Library), NULL, interruptFunctions,
+                                        LOGIC_COUNT_OF(interruptFunctions));
     model(LVO_OPEN_LIBRARY, (APTR)stub_open_library);
     model(LVO_CLOSE_LIBRARY, (APTR)stub_close_library);
     model(LVO_OBTAIN_SEMAPHORE, (APTR)stub_obtain);
@@ -180,7 +460,10 @@ static struct Core *core_create(void)
     core.hb.hb_Name = (CONST_STRPTR) "test";
     core.hb.hb_Outbound = &core.outbound;
     core.hb.hb_Inbound = core.inbound;
+    core.hb.hb_MsgAddress[1] = SLOT_ADDRESS_LOW;
+    core.hb.hb_MsgData = SLOT_FIRST_VALUE;
     core.ctrl.sysBase = exec;
+    core.ctrl.host = moduleBase;
     core.ctrl.hb = &core.hb;
     core.bus.controller = &core.ctrl;
     core.device.bus = &core.bus;
@@ -440,8 +723,292 @@ static BOOL step_translate(void *context, const char *prefix, const char *operan
  */
 static void print_state(const void *context, const char *prefix)
 {
+    const struct Core *core = context;
+
+    for (ULONG i = 0; i < callCount; i++)
+    {
+        char key[LOGIC_KEY_TEXT];
+
+        logic_key(key, prefix, ".call.%lu", (unsigned long)i);
+        kv_str(key, calls[i]);
+    }
+    logic_print_number(prefix, ".calls", callCount);
+    callCount = 0;
+    /* interrupt.library stays open while another block takes the messages */
+    logic_print_flag(prefix, ".balanced",
+                     openModules == (core->ctrl.intc != NULL ? 1 : 0) && semaphoreNesting == 0 && logic_forbids() == 0);
+}
+
+/**
+ * step_slots() - Give the bridge message slots of its own.
+ * @context: the state.
+ * @prefix: unused.
+ * @operands: how many.
+ *
+ * Return: FALSE for no number.
+ */
+static BOOL step_slots(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    ULONG count;
+
+    (void)prefix;
+    if (!logic_numbers(operands, &count, 1))
+        return FALSE;
+    core->hb.hb_MsgSlots = (UWORD)count;
+    return TRUE;
+}
+
+/**
+ * step_window() - Have the bridge pass messages on to another block.
+ * @context: the state.
+ * @prefix: unused.
+ * @operands: the PCI address, high and low, and the size.
+ *
+ * Return: FALSE for other operands.
+ */
+static BOOL step_window(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    ULONG numbers[WINDOW_MSG_NUMBERS];
+
+    (void)prefix;
+    if (!logic_numbers(operands, numbers, LOGIC_COUNT_OF(numbers)))
+        return FALSE;
+    core->messageWindow.pw_BusAddr[0] = numbers[0];
+    core->messageWindow.pw_BusAddr[1] = numbers[1];
+    core->messageWindow.pw_Size[1] = numbers[2];
+    core->hb.hb_MsgWindows = &core->messageWindow;
+    core->hb.hb_MsgWindowCount = 1;
+    return TRUE;
+}
+
+/**
+ * step_intlib() - Make interrupt.library present, with its controller for the node.
+ * @context: unused.
+ * @prefix: unused.
+ * @operands: the controller's message lines, and the address they are written to, high and low.
+ *
+ * Return: FALSE for other operands or more lines than the fake has.
+ */
+static BOOL step_intlib(void *context, const char *prefix, const char *operands)
+{
+    ULONG numbers[INTLIB_NUMBERS];
+
     (void)context;
-    logic_print_flag(prefix, ".balanced", openModules == 0 && semaphoreNesting == 0 && logic_forbids() == 0);
+    (void)prefix;
+    if (!logic_numbers(operands, numbers, LOGIC_COUNT_OF(numbers)) || numbers[0] > BLOCK_LINES_MAX)
+        return FALSE;
+    interruptPresent = TRUE;
+    blockLines = numbers[0];
+    blockAddress[0] = numbers[1];
+    blockAddress[1] = numbers[2];
+    return TRUE;
+}
+
+/**
+ * step_choose() - Decide where the controller's messages come from, and print it.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: the bridge's node.
+ *
+ * Return: FALSE without a tree or a node there.
+ */
+static BOOL step_choose(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    struct ExecBase *SysBase = logic_exec();
+    struct Library *DeviceTreeBase = core->DeviceTreeBase;
+    APTR node = DeviceTreeBase != NULL && operands != NULL ? DT_OpenKey((CONST_STRPTR)operands) : NULL;
+    char key[LOGIC_KEY_TEXT];
+
+    (void)SysBase;
+    if (node == NULL)
+        return FALSE;
+    blockKey = NULL;
+    pci_msg_choose(&core->ctrl, DeviceTreeBase, node);
+    logic_key(key, prefix, ".source");
+    kv_str(key, core->ctrl.intc != NULL ? "block" : "bridge");
+
+    CONST_STRPTR taker = NULL;
+    struct TagItem tags[] = {{PRM_MessageController, (ULONG)&taker}, {TAG_DONE, 0}};
+
+    LibGetBoardAttrsA(&core->board, tags, &core->base);
+    logic_key(key, prefix, ".taker");
+    kv_str(key, taker != NULL ? (const char *)taker : "none");
+    logic_print_number(prefix, ".room", core->ctrl.msi_slots);
+    logic_key(key, prefix, ".asked");
+    kv_str(key, blockKey != NULL ? (const char *)DT_GetKeyName(blockKey) : "nobody");
+    return TRUE;
+}
+
+/**
+ * step_unchoose() - Give up the controller's source of messages.
+ * @context: the state.
+ * @prefix: unused.
+ * @operands: none.
+ *
+ * Return: FALSE for operands.
+ */
+static BOOL step_unchoose(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+
+    (void)prefix;
+    pci_msg_release(&core->ctrl);
+    return operands == NULL;
+}
+
+/**
+ * print_messages() - Print the messages of the last answer: message.N.
+ * @core: the state.
+ * @prefix: the step's prefix.
+ */
+static void print_messages(const struct Core *core, const char *prefix)
+{
+    for (ULONG i = 0; i < core->tokenCount; i++)
+    {
+        char key[LOGIC_KEY_TEXT];
+        char text[LOGIC_VALUE_TEXT];
+        u32 low, high;
+        u16 value;
+
+        pci_msg_get(&core->ctrl, core->tokens[i], &low, &high, &value);
+        logic_key(key, prefix, ".message.%lu", (unsigned long)i);
+        snprintf(text, sizeof(text), "%ld 0x%lx%08lx 0x%lx", (long)core->tokens[i], (unsigned long)high,
+                 (unsigned long)low, (unsigned long)value);
+        kv_str(key, text);
+    }
+    logic_print_number(prefix, ".messages", core->tokenCount);
+}
+
+/**
+ * step_any() - Reserve messages in no order, and print them.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: how many are wanted.
+ *
+ * Return: FALSE for no number, or more than a device can have.
+ */
+static BOOL step_any(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    ULONG count;
+
+    if (!logic_numbers(operands, &count, 1) || count > MSI_MAX_VECTORS)
+        return FALSE;
+    core->tokenCount = pci_msg_alloc_any(&core->ctrl, count, core->tokens);
+    print_messages(core, prefix);
+    return TRUE;
+}
+
+/**
+ * step_block() - Reserve a block of messages, and print them.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: how many, a power of two.
+ *
+ * Return: FALSE for no number, or more than a device can have.
+ */
+static BOOL step_block(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    ULONG count;
+
+    if (!logic_numbers(operands, &count, 1) || count > MSI_MAX_VECTORS)
+        return FALSE;
+    core->tokenCount = pci_msg_alloc_block(&core->ctrl, count, core->tokens) ? count : 0;
+    print_messages(core, prefix);
+    return TRUE;
+}
+
+/**
+ * step_give() - Release messages of the last answer.
+ * @context: the state.
+ * @prefix: unused.
+ * @operands: the first of them, and how many.
+ *
+ * Return: FALSE for operands that pass the last answer.
+ */
+static BOOL step_give(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    ULONG numbers[2];
+
+    (void)prefix;
+    if (!logic_numbers(operands, numbers, LOGIC_COUNT_OF(numbers)) || numbers[0] + numbers[1] > core->tokenCount)
+        return FALSE;
+    pci_msg_free(&core->ctrl, &core->tokens[numbers[0]], numbers[1]);
+    return TRUE;
+}
+
+/**
+ * step_server() - Add or remove the server of a message of the last answer.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: which message.
+ * @add: TRUE to add.
+ *
+ * Return: FALSE for a message the last answer has not.
+ */
+static BOOL step_server(void *context, const char *prefix, const char *operands, BOOL add)
+{
+    struct Core *core = context;
+    ULONG index;
+
+    if (!logic_numbers(operands, &index, 1) || index >= core->tokenCount)
+        return FALSE;
+    if (add)
+        logic_print_number(prefix, ".result", (ULONG)pci_msg_add_server(&core->ctrl, core->tokens[index], &core->server));
+    else
+        pci_msg_rem_server(&core->ctrl, core->tokens[index], &core->server);
+    return TRUE;
+}
+
+/**
+ * step_add_server() - pci_msg_add_server(); see step_server().
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: which message.
+ *
+ * Return: step_server()'s.
+ */
+static BOOL step_add_server(void *context, const char *prefix, const char *operands)
+{
+    return step_server(context, prefix, operands, TRUE);
+}
+
+/**
+ * step_rem_server() - pci_msg_rem_server(); see step_server().
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: which message.
+ *
+ * Return: step_server()'s.
+ */
+static BOOL step_rem_server(void *context, const char *prefix, const char *operands)
+{
+    return step_server(context, prefix, operands, FALSE);
+}
+
+/**
+ * step_mask() - Hold a message of the last answer back, or let it through.
+ * @context: the state.
+ * @prefix: unused.
+ * @operands: which message, and whether it is held back.
+ *
+ * Return: FALSE for a message the last answer has not.
+ */
+static BOOL step_mask(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    ULONG numbers[2];
+
+    (void)prefix;
+    if (!logic_numbers(operands, numbers, LOGIC_COUNT_OF(numbers)) || numbers[0] >= core->tokenCount)
+        return FALSE;
+    pci_msg_set_mask(&core->ctrl, core->tokens[numbers[0]], numbers[1] != 0);
+    return TRUE;
 }
 
 static const struct LogicStep steps[] = {
@@ -449,6 +1016,11 @@ static const struct LogicStep steps[] = {
     {"inbound", step_inbound},     {"ram", step_ram},       {"build", step_build},
     {"tags", step_tags},           {"unknown-tag", step_unknown_tag},
     {"translate", step_translate}, {"pool", step_pool},
+    {"slots", step_slots},         {"window", step_window}, {"intlib", step_intlib},
+    {"choose", step_choose},       {"unchoose", step_unchoose},
+    {"any", step_any},             {"block", step_block},   {"give", step_give},
+    {"server", step_add_server},   {"unserver", step_rem_server},
+    {"mask", step_mask},
 };
 
 static const struct LogicProgram program = {"core", steps, LOGIC_COUNT_OF(steps), print_state};

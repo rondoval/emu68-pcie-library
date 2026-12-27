@@ -15,12 +15,14 @@
 #include <exec/types.h>
 
 struct brcm_pcie;
+struct Library;
 
 BOOL step_version(void *context, const char *prefix, const char *operands);
 BOOL step_tree(void *context, const char *prefix, const char *operands);
 BOOL step_describe(void *context, const char *prefix, const char *operands);
 BOOL step_interrupts(void *context, const char *prefix, const char *operands);
 const struct brcm_pcie *described(void);
+struct Library *served_tree(void);
 void print_state(const void *context, const char *prefix);
 
 #endif /* DESCRIBE_H */

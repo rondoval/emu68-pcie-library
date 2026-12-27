@@ -140,3 +140,117 @@ def test_ram_outside_the_window_has_no_bus_address(core):
 def test_an_outbound_window_beyond_32_bits_is_left_out(core):
     step = core("outbound=0xfe000000,0xfa000000,0x04000000", IDENTITY, *ram(LOW), "build")[-1]
     assert (step["built"], step["regions"]) == ("yes", "1")
+
+
+# Where the message interrupts come from (pci_msg.c). The Pi 5's slot names MIP1 as its "msi-parent"; the CM4's
+# bridge names itself.
+CM4_BRIDGE, PI5_BRIDGE = "/scb/pcie@7d500000", "/axi/pcie@1000110000"
+MIP1 = "msi-controller@1000131000"
+MIP_ADDRESS = (0xFF, 0xFFFFF000)                    # where a device writes MIP1's messages
+SLOTS = "slots=32"                                  # the bridge's own, as both Broadcom bridges have them
+WINDOW = f"window={MIP_ADDRESS[0]:#x},{MIP_ADDRESS[1]:#x},0x1000"
+INTLIB = f"intlib=8,{MIP_ADDRESS[0]:#x},{MIP_ADDRESS[1]:#x}"
+BLOCK = ("tree=TREES:pi5-guest.dtb", SLOTS, WINDOW, INTLIB, f"choose={PI5_BRIDGE}")
+BRIDGE = ("tree=TREES:cm4-guest.dtb", SLOTS, f"choose={CM4_BRIDGE}")
+FIRST_NUMBER, FIRST_VALUE = 1024, 8                 # the fake controller's line 0: its number and its value
+SLOT_ADDRESS, SLOT_VALUE = "0x0fffffffc", 0x6540    # the fake bridge's own slots
+EDGE, UNCHECKED, MSG_BLOCK = 1, 4, 1
+OK = 0
+
+
+def calls(step: dict[str, str]) -> list[str]:
+    """What a step called in the host bridge module and in interrupt.library."""
+    return [step[f"call.{index}"] for index in range(int(step["calls"]))]
+
+
+def messages(step: dict[str, str]) -> list[tuple[int, str, int]]:
+    """The messages a step got: token, address, value."""
+    found = []
+    for index in range(int(step["messages"])):
+        token, address, value = step[f"message.{index}"].split()
+        found.append((int(token), address, int(value, 16)))
+    return found
+
+
+def from_block(*lines: int, first_token: int = 0) -> list[tuple[int, str, int]]:
+    """What the fake controller's lines look like as messages, in the places from first_token on."""
+    return [(first_token + index, "0xfffffff000", FIRST_VALUE + line) for index, line in enumerate(lines)]
+
+
+def test_a_bridge_that_names_itself_takes_its_messages_itself(core):
+    """The CM4. Nobody is asked, though interrupt.library and a window are there."""
+    step = core("tree=TREES:cm4-guest.dtb", SLOTS, WINDOW, INTLIB, f"choose={CM4_BRIDGE}")[-1]
+    assert (step["source"], int(step["room"]), step["asked"], calls(step)) == ("bridge", 32, "nobody", [])
+    assert step["taker"] == "test"      # GetBoardAttrsA(PRM_MessageController): the bridge's name
+
+
+def test_the_block_the_tree_names_takes_the_messages_when_all_is_there(core):
+    """The Pi 5's slot. One message is asked for, to learn the address, and given back."""
+    step = core(*BLOCK)[-1]
+    assert (step["source"], step["asked"], step["taker"]) == ("block", MIP1, MIP1)
+    assert calls(step) == ["alloc 1 0", f"free {FIRST_NUMBER} 0"]
+
+
+@pytest.mark.parametrize("given, asked, called", [
+    ((SLOTS, WINDOW), "nobody", []),                                            # no interrupt.library
+    ((SLOTS, INTLIB), "nobody", []),                                            # the bridge passes nothing on
+    ((SLOTS, WINDOW, "intlib=0,0,0"), MIP1, ["alloc 1 0"]),                     # no module for the block
+    ((SLOTS, "window=0xff,0xffffe000,0x1000", INTLIB), MIP1, ["alloc 1 0", f"free {FIRST_NUMBER} 0"]),
+], ids=["no interrupt.library", "no window", "no controller", "a window to another address"])
+def test_when_something_is_missing_the_bridge_s_own_slots_are_used(core, given, asked, called):
+    """An Emu68 without interrupt.library, a device tree without the record for the window, an install without the
+    module: the slot's devices get their interrupts as before. Nothing stays open or set aside."""
+    step = core("tree=TREES:pi5-guest.dtb", *given, f"choose={PI5_BRIDGE}")[-1]
+    assert (step["source"], int(step["room"]), step["asked"], calls(step)) == ("bridge", 32, asked, called)
+    assert step["taker"] == "test"
+
+
+def test_the_block_s_messages_carry_its_address_and_values(core):
+    step = core(*BLOCK, "any=3")[-1]
+    assert messages(step) == from_block(0, 1, 2)
+    assert calls(step) == ["alloc 3 0"]
+
+
+def test_a_device_gets_as_many_messages_as_the_block_has(core):
+    """The block answers all or none, so fewer are asked for until it agrees."""
+    step = core(*BLOCK, "any=10")[-1]
+    assert messages(step) == from_block(*range(8))
+    assert calls(step) == ["alloc 10 0", "alloc 9 0", "alloc 8 0"]
+
+
+def test_a_block_of_messages_is_asked_for_as_one(core):
+    steps = core(*BLOCK, "any=1", "block=4", "block=16")
+    assert messages(steps[-2]) == from_block(4, 5, 6, 7, first_token=1)
+    assert calls(steps[-2]) == [f"alloc 4 {MSG_BLOCK}"]
+    assert messages(steps[-1]) == []
+
+
+def test_a_server_of_the_block_s_message_goes_to_interrupt_library_unchecked(core):
+    """Held back and let through at the interrupt controller; removed and given back there."""
+    steps = core(*BLOCK, "any=2", "server=1", "mask=1,1", "mask=1,0", "unserver=1", "give=0,2", "any=1")
+    line = FIRST_NUMBER + 1
+    assert (int(steps[-6]["result"]), calls(steps[-6])) == (OK, [f"add {line} {EDGE | UNCHECKED}"])
+    assert (calls(steps[-5]), calls(steps[-4])) == ([f"disable {line} 0"], [f"enable {line} 0"])
+    assert calls(steps[-3]) == [f"rem {line} 0"]
+    assert calls(steps[-2]) == [f"free {FIRST_NUMBER} 0", f"free {line} 0"]
+    assert messages(steps[-1]) == from_block(0)
+
+
+def test_the_bridge_s_own_slots_work_as_before(core):
+    steps = core(*BRIDGE, "any=2", "server=1", "mask=1,1", "mask=1,0", "unserver=1", "give=0,2", "block=4")
+    assert messages(steps[-7]) == [(0, SLOT_ADDRESS, SLOT_VALUE), (1, SLOT_ADDRESS, SLOT_VALUE + 1)]
+    assert (int(steps[-6]["result"]), calls(steps[-6])) == (OK, ["bridge-add 1 0"])
+    assert (calls(steps[-5]), calls(steps[-4]), calls(steps[-3])) == \
+        (["bridge-mask 1 1"], ["bridge-mask 1 0"], ["bridge-rem 1 0"])
+    assert calls(steps[-2]) == []
+    assert [token for token, _, _ in messages(steps[-1])] == [0, 1, 2, 3]
+
+
+def test_the_bridge_s_slots_give_out_no_more_than_there_are(core):
+    steps = core("tree=TREES:cm4-guest.dtb", "slots=4", f"choose={CM4_BRIDGE}", "any=3", "block=2", "any=4")
+    assert len(messages(steps[-3])) == 3 and messages(steps[-2]) == [] and len(messages(steps[-1])) == 1
+
+
+def test_giving_the_block_up_closes_interrupt_library(core):
+    """The fixture's check: after the step nothing is open."""
+    core(*BLOCK, "unchoose")
