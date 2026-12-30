@@ -932,14 +932,39 @@ has set up the buses and the devices.  The library then assigns nothing:
   those BARs through `pw_Virtual`, and only `pci_logic_to_physic_addr()` has no answer for them.
 - To learn the size of a device's BARs it writes all ones to them and then the old values.  Meanwhile
   the device decodes no address and interrupts are disabled, so `HBMapConfig` must not wait or need an
-  interrupt.  A device that Emu68 or the firmware is using must bear that, or stay out of the
-  configuration space the module shows.
+  interrupt.  A device that Emu68 or the firmware is using must bear that, have its sizes in the device
+  tree (below), or stay out of the configuration space the module shows.
 - It switches MSI and MSI-X off in every device.  A driver switches them on again.
 - It switches address decoding on where all BARs of the kind have an address, and bus mastering in the
   PCI-to-PCI bridges.  A device's own bus mastering stays as it is until the driver calls
   `pci_set_master()`.
 
 `HBAttach` must not reset the bridge then, nor `HBDetach` switch it off.
+
+**BAR sizes from the device tree.**  If a device must not have its BARs written to, the firmware or the
+loader can put their sizes in the tree.  The library then reads them there, and the module has nothing
+to do.  The form is that of the PCI bus binding to Open Firmware: a node for the device below the host
+bridge's, or below that of the PCI-to-PCI bridge it is behind.  An xHCI controller, device 2 on bus 0,
+with a 64-bit BAR of 16 KiB at 0x2_12000000:
+
+```dts
+usb@2 {
+    reg = <0x00001000 0 0  0 0>,                            /* bus 0, device 2, function 0 */
+          <0x03001010 0 0  0 0x4000>;                       /* the BAR in register 0x10, and its size */
+    assigned-addresses = <0x83001010 0x2 0x12000000  0 0x4000>; /* and its address */
+};
+```
+
+- `reg` has every BAR of the device, `assigned-addresses` those that have an address.  Both have to be
+  there, with the same sizes.
+- The library compares this with the device, by reading only: the addresses are those in the BARs, each
+  is a multiple of its size, and no BAR reaches out of the windows of the bridges that lead to it or
+  into another device's addresses.  A size that is too small, or too large with nothing beside the BAR,
+  passes unnoticed.
+- If anything does not fit, it logs that and sizes the whole device by writing.  A device without these
+  properties is sized without a message.  So the tree cannot forbid the writes; a wrong one is as good
+  as none.
+- The other changes in the list above are made in any case.
 
 What stays on which side:
 

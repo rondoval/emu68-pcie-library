@@ -73,6 +73,15 @@ add_executable(pcie_library
     ${pcie_core_sources}
 )
 
+# These run once, while a bus is scanned, and no Pi needs them: small rather than fast,
+# as the library also goes into Kickstart ROMs. It saves 4 KB.
+set_source_files_properties(
+    ${CMAKE_SOURCE_DIR}/pcie/src/pci_bridge.c
+    ${CMAKE_SOURCE_DIR}/pcie/src/pci_keep.c
+    ${CMAKE_SOURCE_DIR}/pcie/src/pci_tree.c
+    PROPERTIES COMPILE_OPTIONS -Os
+)
+
 target_include_directories(pcie_headers
     INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -92,6 +101,7 @@ target_include_directories(pcie_library SYSTEM
 target_include_directories(pcie_library
     PRIVATE
         ${CMAKE_SOURCE_DIR}/hostbridge/include      # libraries/pcihostbridge.h
+        ${CMAKE_SOURCE_DIR}/hostbridge/support      # pci_dt.h
         ${PCIE_GENERATED_INCLUDE_DIR}
 )
 

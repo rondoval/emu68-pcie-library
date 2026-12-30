@@ -118,7 +118,8 @@ struct PCIHostBridge
  *                    outbound window is not used, and what is behind a
  *                    PCI-to-PCI bridge without valid bus numbers is not found.
  *                    To learn the size of the BARs it writes to them for a moment,
- *                    with the device's address decoding off.  It calls
+ *                    with the device's address decoding off, unless the device
+ *                    tree has the sizes.  It calls
  *                    HBMapConfig() with interrupts disabled then, so that must
  *                    not wait or need interrupts.  It switches message interrupts
  *                    off, which drivers switch on again.

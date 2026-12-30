@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * The PCI properties of a device-tree host bridge node, for host bridge
- * modules.  Linked statically into each module.
+ * modules.  Linked statically into each module.  pcie.library uses only the
+ * bits of the attribute cell, for the nodes of devices (pci_tree.c).
  */
 
 #ifndef _PCI_DT_H
@@ -52,6 +53,8 @@
 #define DT_PCI_SPACE_MEM32 0x02000000
 #define DT_PCI_SPACE_MEM64 0x03000000
 #define DT_PCI_ATTR_PREFETCH 0x40000000 /* p */
+#define DT_PCI_ATTR_DEVFN 0x0000ff00    /* device and function */
+#define DT_PCI_ATTR_REGISTER 0x000000ff
 
 /* One record, as the firmware wrote it */
 struct dt_pci_range

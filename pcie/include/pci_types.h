@@ -139,6 +139,7 @@ struct pci_controller
 	struct ExecBase *sysBase;	 /* the library's */
 	struct clock clock;			 /* the library's: what every wait reads (timing.h) */
 	struct Library *host;		 /* the host bridge module, open from attach to detach */
+	APTR device_tree;			 /* devicetree.resource */
 	struct PCIHostBridge *module_bridge; /* the module's own structure, only to pass to its calls; an older module's may be shorter than the type */
 	struct PCIHostBridge bridge; /* the library's copy, the one to read: complete, with 0 in the fields the module does not have */
 
@@ -177,6 +178,8 @@ struct pci_bus
 	struct ExecBase *sysBase;			   /* controller->sysBase, copied at creation */
 	struct pci_bus *parent;			   /* parent bus, or NULL for the root bus */
 	struct pci_device *pci_bridge;	   /* bridge device on the parent bus that created this bus, or NULL for root */
+	APTR tree_node;					   /* device-tree node of the bridge to this bus, below which the devices on it can be,
+										  or NULL; only for buses the firmware has set up (pci_tree.h) */
 
 	char name[30]; /* human-readable name for diagnostic output (e.g. "PCI Bus 0") */
 
@@ -185,6 +188,8 @@ struct pci_bus
 
 	struct MinList devices; /* doubly-linked list of pci_device structs directly on this bus */
 };
+
+#define PCI_BARS_MAX 6 /* base address registers of a function */
 
 /**
  * struct pci_bar_info - Cached BAR assignment from auto-configuration
@@ -274,7 +279,7 @@ struct pci_device
 	u8 header_type;				 /* PCI header type [6:0] (multifunction bit cleared):
 									PCI_HEADER_TYPE_NORMAL / BRIDGE / CARDBUS */
 	u8 bars_num;				 /* number of BAR slots for this header type (6 / 2 / 0) */
-	struct pci_bar_info bars[6]; /* BAR assignments cached by pciauto_setup_device();
+	struct pci_bar_info bars[PCI_BARS_MAX]; /* BAR assignments cached by pciauto_setup_device();
 									indexed by physical slot 0–5 */
 };
 

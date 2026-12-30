@@ -36,7 +36,8 @@ emu68_logic_program(LogicCore
             ${PROJECT_SOURCE_DIR}/pcie.library/src/pcie_board.c ${PROJECT_SOURCE_DIR}/pcie.library/src/pcie_find.c
             ${PROJECT_SOURCE_DIR}/pcie.library/src/pcie_io.c ${PROJECT_SOURCE_DIR}/pcie.library/src/pcie_irq.c
             ${PROJECT_SOURCE_DIR}/pcie.library/src/pcie_mem.c
-    INCLUDES ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/hostbridge/include ${PCIE_GENERATED_INCLUDE_DIR}
+    INCLUDES ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/hostbridge/include
+             ${PROJECT_SOURCE_DIR}/hostbridge/support ${PCIE_GENERATED_INCLUDE_DIR}
     LIBRARIES InterruptLibrary::interrupt_headers
     OPTIONS ${PCIE_TEST_WARNINGS})
 # As in pcie.library/CMakeLists.txt: two of its headers define the same constants

@@ -53,11 +53,12 @@
  *                            PCI-to-PCI bridge
  *     register=<offset>,<value>
  *                            the longword the firmware left there
+ *     node=<path>            the bridge's node, below which the tree can have the devices. After tree=
  *     scan                   the scan of all buses, after build and buses=: the functions found, by
  *                            the library's bus number (found.N), and for each firmware= in its order
  *                            the command register (command.N), the longwords that are not as the
- *                            firmware left them (changed.N) and the 68k address of the BARs in use
- *                            (bar.N.M). exposed: a function decoded addresses while a BAR held ones;
+ *                            firmware left them (changed.N), whether its BARs were written to
+ *                            (sized.N) and the 68k address of the BARs in use (bar.N.M). exposed: a function decoded addresses while a BAR held ones;
  *                            interruptible: a BAR held ones with interrupts on
  *
  *     kept=<index>,<bus high>,<bus low>,<size>
@@ -202,6 +203,7 @@ struct Function
     ULONG barResponse[BARS + 1];    /* the register after all ones were written; 0: there is none */
     ULONG barFixed[BARS + 1];       /* the bits of it that writes do not change */
     ULONG bus, devfn;               /* the bridge's number of its bus */
+    BOOL sized;                     /* a base address register held ones */
 };
 
 /* The first is the device, which answers everywhere until firmware= adds others. */
@@ -341,6 +343,7 @@ static void function_settle(struct Function *function)
 
         if (*bar == ~0UL && function->barResponse[i] != 0 && function->barResponse[i] != ~0UL)
         {
+            function->sized = TRUE;
             exposed |= (command & (PCI_COMMAND_IO | PCI_COMMAND_MEMORY)) != 0;
             interruptible |= logic_forbids() == 0;
         }
@@ -720,6 +723,7 @@ static BOOL step_attach(void *context, const char *prefix, const char *operands)
         logic_key(key, prefix, ".flags");
         kv_hex(key, ctrl->bridge.hb_Flags);
         logic_print_flag(prefix, ".own", ctrl->module_bridge == &moduleBridge.hb);
+        logic_print_text(prefix, ".node", (const char *)DT_GetKeyName(ctrl->root_bus->tree_node));
     }
     return TRUE;
 }
@@ -1188,6 +1192,27 @@ static BOOL step_register(void *context, const char *prefix, const char *operand
 }
 
 /**
+ * step_node() - Say which node of the tree is the bridge's.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: the path, without unit addresses.
+ *
+ * Return: FALSE without a tree, or for a node it does not have.
+ */
+static BOOL step_node(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    struct Library *DeviceTreeBase = core->DeviceTreeBase;
+
+    (void)prefix;
+    if (operands == NULL || DeviceTreeBase == NULL)
+        return FALSE;
+    core->ctrl.device_tree = DeviceTreeBase;
+    core->bus.tree_node = DT_OpenKey((CONST_STRPTR)operands);
+    return core->bus.tree_node != NULL;
+}
+
+/**
  * print_changes() - Print which longwords of a function are not as the firmware left them: changed.N.
  * @prefix: the step's prefix.
  * @index: the function's number.
@@ -1209,6 +1234,8 @@ static void print_changes(const char *prefix, ULONG index)
     kv_str(key, text[0] != '\0' ? text : "nothing");
     logic_key(key, prefix, ".command.%lu", (unsigned long)(index - 1));
     kv_hex(key, le32(function->space[PCI_COMMAND / sizeof(ULONG)]) & 0xFFFF);
+    logic_key(key, prefix, ".sized.%lu", (unsigned long)(index - 1));
+    kv_str(key, function->sized ? "yes" : "no");
 }
 
 /**
@@ -1257,6 +1284,7 @@ static BOOL step_scan(void *context, const char *prefix, const char *operands)
     for (ULONG i = 1; i < functionCount; i++)
     {
         function_settle(&functions[i]);
+        functions[i].sized = FALSE;
         memcpy(functions[i].before, functions[i].space, sizeof(functions[i].before));
     }
     exposed = interruptible = FALSE;
@@ -1599,6 +1627,7 @@ static const struct LogicStep steps[] = {
     {"module", step_module},       {"outbound-flags", step_outbound_flags},
     {"outbound-high", step_outbound_high}, {"kept", step_kept},
     {"firmware", step_firmware},   {"register", step_register}, {"scan", step_scan},
+    {"node", step_node},
     {"buses", step_buses},         {"bridge", step_bridge},
     {"slots", step_slots},         {"receiver", step_receiver}, {"window", step_window},
     {"intlib", step_intlib},

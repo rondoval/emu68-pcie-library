@@ -353,12 +353,13 @@ static void pcie_ctrl_delete(struct pci_controller *ctrl)
 
 /*
  * Make the controller of a bridge that @host has just attached as @module_bridge, and
- * enumerate what is behind it.  @bridge is the library's copy of its description.
+ * enumerate what is behind it.  @bridge is the library's copy of its description,
+ * @node the bridge's node in the device tree.
  * Takes over the module and the bridge: on failure the bridge is detached and
  * the module closed.
  */
 static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct Library *host, struct PCIHostBridge *module_bridge,
-                                               const struct PCIHostBridge *bridge, u32 first_bus, APTR DeviceTreeBase)
+                                               const struct PCIHostBridge *bridge, u32 first_bus, APTR DeviceTreeBase, APTR node)
 {
     struct ExecBase *SysBase = base->sysBase;
     struct pci_controller *ctrl = AllocMem(sizeof(*ctrl), MEMF_CLEAR | MEMF_PUBLIC);
@@ -379,6 +380,7 @@ static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct 
     ctrl->sysBase = SysBase;
     ctrl->clock = base->clock;
     ctrl->host = host;
+    ctrl->device_tree = DeviceTreeBase;
     ctrl->module_bridge = module_bridge;
     ctrl->bridge = *bridge;
     pci_msg_choose(ctrl, DeviceTreeBase);
@@ -388,6 +390,7 @@ static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct 
 
     _NewMinList(&root->devices);
     root->controller = ctrl;
+    root->tree_node = node;
     root->sysBase = SysBase;
     strlcpy(root->name, (const char *)bridge->hb_Name, sizeof(root->name));
     root->bus_number = first_bus;
@@ -539,7 +542,7 @@ static void pcie_attach_tree(struct PCIELibBase *base, APTR DeviceTreeBase, APTR
                 /* Bus numbers run on from the controller before */
                 u32 first_bus = _IsMinListEmpty(&base->controllers) ? 0
                     : ((struct pci_controller *)base->controllers.mlh_TailPred)->bus_number_last + 1;
-                struct pci_controller *ctrl = pcie_ctrl_create(base, host, module_bridge, &bridge, first_bus, DeviceTreeBase);
+                struct pci_controller *ctrl = pcie_ctrl_create(base, host, module_bridge, &bridge, first_bus, DeviceTreeBase, child);
                 if (ctrl != NULL)
                     AddTailMinList(&base->controllers, &ctrl->node);
                 continue; /* what is below an attached bridge is its buses */

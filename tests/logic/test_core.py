@@ -177,6 +177,7 @@ def test_a_module_of_any_age_is_taken(core, size, flags):
     step = attached(core, size, flags)
     assert (step["attached"], step["own"]) == ("1", "yes")
     assert numbers(step, "flags") == (flags,)
+    assert step["node"] == "pcie@7d500000"
 
 
 @pytest.mark.parametrize("size, flags", [
@@ -416,6 +417,104 @@ def test_behind_a_bridge_that_does_not_forward_nothing_is_found(core, command, f
     step = scanned(core, *bridge(0, 8, 0x010100, command=command), SIZED, "register=0x10,0x4", *behind(1))
     assert found(step) == functions
     assert (numbers(step, "command.0"), step["changed.1"]) == ((command | MASTER,), "nothing")
+
+
+# Sizes from the device tree (pci_tree.c): trees/pc-devices.dts, whose comments say what is wrong with a device.
+PC = ("tree=TREES:pc-devices.dtb", "node=/pci")
+WHOLE_DEVICE = (SIZED, *AT_0, SIZED_AT_2, AT_2)     # device 1 of that tree
+
+
+def slot(number: int, command: int = MEMORY | MASTER) -> str:
+    """The device with that number on the root bus."""
+    return f"firmware=0,{number << 3},{DEVICE},{command}"
+
+
+def test_a_device_the_tree_describes_is_not_sized(core):
+    step = scanned(core, *PC, slot(1), *WHOLE_DEVICE)
+    assert (step["sized.0"], step["changed.0"]) == ("no", "nothing")
+    assert in_use(step) == {0: (0xFC340000, 0x4000), 2: (0xFB000000, 0x1000)}
+
+
+@pytest.mark.parametrize("without", [PC[:1], PC], ids=["no node of the bridge", "none of the device"])
+def test_a_device_the_tree_does_not_have_is_sized(core, without):
+    step = scanned(core, *without, slot(1 if without != PC else 0x1F), *WHOLE_DEVICE)
+    assert step["sized.0"] == "yes"
+    assert in_use(step) == {0: (0xFC340000, 0x4000), 2: (0xFB000000, 0x1000)}
+
+
+def test_decoding_is_switched_on_for_a_device_the_tree_describes(core):
+    step = scanned(core, *PC, slot(1, command=0), *WHOLE_DEVICE)
+    assert (step["sized.0"], step["changed.0"], numbers(step, "command.0")) == ("no", "0x4", (MEMORY,))
+
+
+def test_a_device_behind_a_bridge_is_found_in_the_tree(core):
+    step = scanned(core, *PC, *bridge(0, 16, 0x010100), *behind(1))
+    assert step["sized.1"] == "no"
+    assert in_use(step, 1) == {0: (0xFC340000, 0x4000)}
+
+
+def test_a_size_that_leaves_the_bridge_s_window_is_not_used(core):
+    """The bridge forwards other addresses, so the tree and the registers do not belong together."""
+    step = scanned(core, *PC, *bridge(0, 16, 0x010100, window=0xC220C220), *behind(1))
+    assert step["sized.1"] == "yes"
+
+
+def test_the_tree_s_size_of_a_bar_above_4_gib_is_used(core):
+    step = scanned(core, *PC, slot(3), "bar=0,0xffffc00c,0xffffffff", "register=0x10,0x1234000c", "register=0x14,2",
+                   window=ABOVE)
+    assert (step["sized.0"], in_use(step)) == ("no", {0: (0xFA340000, 0x4000)})
+
+
+def test_the_tree_s_size_of_an_io_bar_is_used(core):
+    step = scanned(core, *PC, slot(4, command=IO), "bar=0,0x0000ff01,0", "register=0x10,0x3001",
+                   window=("outbound=0x1000,0,0xf000", "outbound-flags=1"))
+    assert (step["sized.0"], in_use(step)) == ("no", {0: (0, 0x100)})
+
+
+def test_a_bar_without_an_address_needs_no_sizing_either(core):
+    """It is not used, and decoding stays off because of it."""
+    step = scanned(core, *PC, slot(5, command=0), SIZED, *AT_0, SIZED_AT_2)
+    assert (step["sized.0"], step["changed.0"], in_use(step)) == ("no", "nothing", {})
+
+
+@pytest.mark.parametrize("number, bars", [
+    (1, (*WHOLE_DEVICE, "bar=3,0xfffff000,0", "register=0x1c,0xc1100000")),
+    (5, WHOLE_DEVICE),
+    (6, (SIZED, *AT_0)),
+    *((number, (SIZED, *AT_0)) for number in (0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x18)),
+], ids=["a BAR the tree lacks", "an address the tree lacks", "no addresses", "two sizes", "no power of two", "misaligned",
+        "another address", "another upper half", "ports", "too small", "no size"])
+def test_a_tree_that_does_not_fit_the_device_is_not_used(core, number, bars):
+    """The device is sized instead, so its BARs are as usable as without the tree."""
+    step = scanned(core, *PC, slot(number), *bars)
+    assert (step["sized.0"], step["changed.0"], step["exposed"]) == ("yes", "nothing", "no")
+    assert in_use(step)[0] == (0xFC340000, 0x4000)
+
+
+OTHER_IN_RANGE = (f"firmware=0,8,{DEVICE},{MEMORY}", SIZED, "register=0x10,0xc2360004")
+
+
+@pytest.mark.parametrize("beside, sized, size", [
+    ((), "no", 0x40000),
+    (OTHER_IN_RANGE, "yes", 0x4000),
+    (bridge(0, 8, 0x010100), "yes", 0x4000),
+    ((f"firmware=0,8,{DEVICE},{MEMORY}", SIZED, "register=0x10,0xc2380004"), "no", 0x40000),
+], ids=["nothing", "a device", "a bridge", "a device behind the range"])
+def test_a_size_that_takes_in_something_else_is_not_used(core, beside, sized, size):
+    """Else a driver would get the other device's registers too. Alone, the tree's size cannot be seen to be wrong."""
+    step = scanned(core, *PC, slot(0x17), SIZED, *AT_0, *beside)
+    assert (step["sized.0"], in_use(step)) == (sized, {0: (0xFC340000, size)})
+
+
+def test_a_size_that_takes_in_the_device_s_own_next_bar_is_not_used(core):
+    step = scanned(core, *PC, slot(0x17), SIZED, *AT_0, SIZED_AT_2, "register=0x18,0xc2350000")
+    assert step["sized.0"] == "yes"
+
+
+def test_a_size_that_reaches_past_the_host_s_window_is_not_used(core):
+    """What the device says of itself still fits."""
+    step = scanned(core, *PC, slot(0x17), SIZED, *AT_0, window=("outbound=0xc0000000,0xfa000000,0x02344000",))
+    assert (step["sized.0"], in_use(step)) == ("yes", {0: (0xFC340000, 0x4000)})
 
 
 # What receives the message interrupts (pci_msg.c). The module of the Pi 5's connector reports MIP1 when the bridge

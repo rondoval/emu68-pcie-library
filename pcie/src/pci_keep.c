@@ -9,8 +9,9 @@
  * Little is written:
  *
  *   - Each BAR gets all ones and then its old value again, because that is the
- *     only way to learn its size.  As in Linux (__pci_size_bars), the device
- *     decodes no address meanwhile.
+ *     only way to learn its size from the device.  As in Linux
+ *     (__pci_size_bars), the device decodes no address meanwhile.  If the device
+ *     tree has the sizes (pci_tree.h), this is not done.
  *   - Message interrupts are switched off until a driver asks for them.
  *   - Decoding is switched on for a device whose BARs all have an address, as
  *     drivers expect it to be.  A bridge also gets the bus master bit, without
@@ -28,29 +29,30 @@
 #include <pci.h>
 #include <debug.h>
 #include <pci_bar.h>
+#include <pci_bridge.h>
 #include <pci_host.h>
 #include <pci_io.h>
 #include <pci_irq.h>
 #include <pci_keep.h>
 #include <pci_probe.h>
+#include <pci_tree.h>
 #include <pci_util.h>
 
-#define BARS_MAX (sizeof(((struct pci_device *)0)->bars) / sizeof(struct pci_bar_info))
 #define BUS_NUMBER_MAX 255u /* what PCI_BDF() has room for */
 #define DECODE_MASK (PCI_COMMAND_IO | PCI_COMMAND_MEMORY)
 
 /**
- * pci_size_bars() - Read the BARs, and what they read after all ones were written
+ * pci_size_bars() - Find out what the BARs read after all ones were written
  * @dev:      Device
  * @command:  Its command register
- * @address:  Receives the registers as they are
+ * @address:  Its BAR registers, which they get back
  * @response: Receives what they read when sized
  *
  * The device may be in use, a display for example, so nothing else runs while
  * it does not answer.  A host bridge keeps answering, as in Linux
  * (mmio_always_on): with some, the RAM is behind the same switch.
  */
-static void pci_size_bars(struct pci_device *dev, u32 command, u32 *address, u32 *response)
+static void pci_size_bars(struct pci_device *dev, u32 command, const u32 *address, u32 *response)
 {
 	struct ExecBase *SysBase = dev->bus->sysBase;
 	const BOOL pause = (command & DECODE_MASK) != 0 && (dev->class >> 8) != PCI_CLASS_BRIDGE_HOST;
@@ -62,7 +64,6 @@ static void pci_size_bars(struct pci_device *dev, u32 command, u32 *address, u32
 	{
 		const u32 offset = PCI_BASE_ADDRESS_0 + i * 4;
 
-		pci_read_config32(dev, offset, &address[i]);
 		pci_write_config32(dev, offset, 0xffffffff);
 		pci_read_config32(dev, offset, &response[i]);
 		pci_write_config32(dev, offset, address[i]);
@@ -111,28 +112,15 @@ static void pci_describe_bar(struct pci_device *dev, u32 index, const u32 *addre
 		: pci_bus_to_virt(dev, bar->bus_addr, bar->size, PCI_REGION_TYPE | PCI_REGION_SYS_MEMORY, PCI_REGION_MEM);
 }
 
-/* The PCI_COMMAND_* bit that has the device decode @bar. */
+/**
+ * pci_bar_decode_bit() - Get the command register bit that enables a BAR
+ * @bar: BAR
+ *
+ * Return: PCI_COMMAND_IO or PCI_COMMAND_MEMORY
+ */
 static u32 pci_bar_decode_bit(const struct pci_bar_info *bar)
 {
 	return bar->type == PCI_REGION_IO ? PCI_COMMAND_IO : PCI_COMMAND_MEMORY;
-}
-
-/**
- * pci_window_is_open() - Tell whether a bridge's window registers let anything through
- * @base:        The register with the window's first address, without its type bits
- * @upper_base:  The register with the bits above those, 0 if there is none
- * @limit:       The same for its last address
- * @upper_limit: The same
- *
- * A closed window has its base above its limit.  Both are 0 in one nobody has
- * set, which would forward the addresses from 0 on.
- */
-static BOOL pci_window_is_open(u32 base, u32 upper_base, u32 limit, u32 upper_limit)
-{
-	const u64 first = ((u64)upper_base << 32) | base;
-	const u64 last = ((u64)upper_limit << 32) | limit;
-
-	return first != 0 && first <= last;
 }
 
 /**
@@ -143,56 +131,35 @@ static BOOL pci_window_is_open(u32 base, u32 upper_base, u32 limit, u32 upper_li
  */
 static u32 pci_bridge_decode_bits(struct pci_device *dev)
 {
+	struct pci_bridge_window window;
 	u32 bits = 0;
-	u16 base, limit;
-	u32 upper_base = 0, upper_limit = 0;
 
-	pci_read_config16(dev, PCI_MEMORY_BASE, &base);
-	pci_read_config16(dev, PCI_MEMORY_LIMIT, &limit);
-	if (pci_window_is_open(base & PCI_MEMORY_RANGE_MASK, 0, limit & PCI_MEMORY_RANGE_MASK, 0))
+	if (pci_bridge_read_window(dev, PCI_BRIDGE_MEMORY, &window) || pci_bridge_read_window(dev, PCI_BRIDGE_PREFETCH, &window))
 		bits |= PCI_COMMAND_MEMORY;
-
-	pci_read_config16(dev, PCI_PREF_MEMORY_BASE, &base);
-	pci_read_config16(dev, PCI_PREF_MEMORY_LIMIT, &limit);
-	if ((base & PCI_PREF_RANGE_TYPE_MASK) == PCI_PREF_RANGE_TYPE_64)
-	{
-		pci_read_config32(dev, PCI_PREF_BASE_UPPER32, &upper_base);
-		pci_read_config32(dev, PCI_PREF_LIMIT_UPPER32, &upper_limit);
-	}
-	if (pci_window_is_open(base & PCI_PREF_RANGE_MASK, upper_base, limit & PCI_PREF_RANGE_MASK, upper_limit))
-		bits |= PCI_COMMAND_MEMORY;
-
-	u8 io_base, io_limit;
-	u16 io_upper_base = 0, io_upper_limit = 0;
-
-	pci_read_config8(dev, PCI_IO_BASE, &io_base);
-	pci_read_config8(dev, PCI_IO_LIMIT, &io_limit);
-	if ((io_base & PCI_IO_RANGE_TYPE_MASK) == PCI_IO_RANGE_TYPE_32)
-	{
-		pci_read_config16(dev, PCI_IO_BASE_UPPER16, &io_upper_base);
-		pci_read_config16(dev, PCI_IO_LIMIT_UPPER16, &io_upper_limit);
-	}
-	if (pci_window_is_open(io_base & PCI_IO_RANGE_MASK, io_upper_base, io_limit & PCI_IO_RANGE_MASK, io_upper_limit))
+	if (pci_bridge_read_window(dev, PCI_BRIDGE_IO, &window))
 		bits |= PCI_COMMAND_IO;
 	return bits;
 }
 
 /**
  * pci_keep_bars() - Read a device's BARs, and have it decode them
- * @dev: Device
+ * @dev:  Device
+ * @node: Its node in the device tree, or NULL
  *
  * A device decodes all its BARs of one space or none.  With an address missing
  * the firmware's choice stays: switched on, the device would also answer
  * wherever the BAR without an address points.
  */
-static void pci_keep_bars(struct pci_device *dev)
+static void pci_keep_bars(struct pci_device *dev, APTR node)
 {
-	u32 address[BARS_MAX], response[BARS_MAX];
+	u32 address[PCI_BARS_MAX], response[PCI_BARS_MAX];
 	u32 usable = 0, unusable = 0; /* PCI_COMMAND_* of the BARs with and without an address */
 	u16 command;
 
 	pci_read_config16(dev, PCI_COMMAND, &command);
-	if (dev->bars_num != 0)
+	for (u32 i = 0; i < dev->bars_num; i++)
+		pci_read_config32(dev, PCI_BASE_ADDRESS_0 + i * 4, &address[i]);
+	if (dev->bars_num != 0 && !pci_tree_read_sizes(dev, node, address, response))
 		pci_size_bars(dev, command, address, response);
 
 	for (u32 i = 0; i < dev->bars_num; i++)
@@ -289,7 +256,9 @@ static u32 pci_read_secondary_bus(struct pci_device *dev)
 
 s32 pci_keep_device(struct pci_device *dev)
 {
-	pci_keep_bars(dev);
+	APTR node = pci_tree_find_node(dev);
+
+	pci_keep_bars(dev, node);
 	pci_assign_irq(dev);
 	pci_msi_init(dev);
 	pci_msix_init(dev);
@@ -313,6 +282,7 @@ s32 pci_keep_device(struct pci_device *dev)
 	if (err < 0)
 		return err;
 	bus->bus_number = number;
+	bus->tree_node = node;
 	err = pci_probe_bus(bus);
 	return err < 0 ? err : (s32)bus->bus_number_last_sub;
 }
