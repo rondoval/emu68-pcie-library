@@ -127,8 +127,9 @@ struct pci_device_id
  * struct pci_controller - one host bridge, as pcie.library sees it
  *
  * The bridge itself is driven by a host bridge module (libraries/
- * pcihostbridge.h): @host is that module's library base and @hb what its
- * HBAttach() returned.  Everything else here is PCI: the address regions
+ * pcihostbridge.h): @host is that module's library base, @module_bridge
+ * what its HBAttach() returned, for the calls into the module, and @bridge the
+ * library's copy of it.  Everything else here is PCI: the address regions
  * devices are placed in, the buses found behind the bridge, and what receives
  * the devices' message interrupts (pci_msg.h).
  */
@@ -138,7 +139,8 @@ struct pci_controller
 	struct ExecBase *sysBase;	 /* the library's */
 	struct clock clock;			 /* the library's: what every wait reads (timing.h) */
 	struct Library *host;		 /* the host bridge module, open from attach to detach */
-	struct PCIHostBridge *hb;	 /* the module's description of the bridge; read-only here */
+	struct PCIHostBridge *module_bridge; /* the module's own structure, only to pass to its calls; an older module's may be shorter than the type */
+	struct PCIHostBridge bridge; /* the library's copy, the one to read: complete, with 0 in the fields the module does not have */
 
 	u32 region_count;			/* number of entries in the regions array */
 	struct pci_region *regions; /* the bridge's outbound windows, then the system memory its inbound windows cover */
@@ -152,7 +154,7 @@ struct pci_controller
 	u32 bus_number_last; /* highest bus number assigned so far during enumeration */
 
 	/* Message interrupts, private to pci_msg.c except for msg_receiver */
-	struct Library *interrupt_base; /* interrupt.library if hb->hb_MsgBlock receives the messages; NULL if the bridge does */
+	struct Library *interrupt_base; /* interrupt.library if bridge.hb_MsgBlock receives the messages; NULL if the bridge does */
 	const char *msg_receiver;		/* name of what receives them, for display: the block's device-tree node or the bridge */
 	u32 slot_count;					/* number of the bridge's message slots that are used: hb_MsgSlots, at most MSI_MAX_VECTORS */
 	u32 slots_used;					/* bitmap of the allocated slots; bit n is slot n */

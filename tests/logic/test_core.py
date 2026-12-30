@@ -142,6 +142,52 @@ def test_an_outbound_window_beyond_32_bits_is_left_out(core):
     assert (step["built"], step["regions"]) == ("yes", "1")
 
 
+# A module and the library need not be of the same age (libraries/pcihostbridge.h).
+FIRST_SIZE, TODAY_SIZE = 40, 44                     # struct PCIHostBridge without hb_Flags, and with it
+KEEP_SETUP = 1                                      # PCIHBF_KEEP_SETUP
+
+
+def attached(core, size: int, flags: int) -> dict[str, str]:
+    """What became of the one bridge of the CM4's tree, whose module returned such a structure."""
+    return core("tree=TREES:cm4-guest.dtb", f"module={size},{flags:#x}", "attach")[-1]
+
+
+@pytest.mark.parametrize("size", [FIRST_SIZE, TODAY_SIZE, TODAY_SIZE + 20], ids=["the first", "today's", "a newer one"])
+def test_a_module_of_any_age_is_taken(core, size):
+    """A field the module does not have reads 0, whatever is in memory behind its structure."""
+    step = attached(core, size, 0)
+    assert (step["attached"], step["own"]) == ("1", "yes")
+    assert numbers(step, "flags") == (0,)
+
+
+@pytest.mark.parametrize("size, flags", [
+    (FIRST_SIZE - 2, 0),
+    (TODAY_SIZE, 1 << 31),
+    (TODAY_SIZE + 20, 1 << 31),
+    (TODAY_SIZE, KEEP_SETUP),
+], ids=["too old", "unknown flag", "unknown flag of a newer one", "keep the setup, which the library cannot do yet"])
+def test_a_bridge_the_library_cannot_drive_is_detached(core, size, flags):
+    step = attached(core, size, flags)
+    assert step["attached"] == "0"
+    assert "flags" not in step
+
+
+def test_an_outbound_window_of_an_unknown_kind_is_left_out(core):
+    step = core(OUTBOUND, "outbound-flags=4", IDENTITY, *ram(LOW), "build")[-1]
+    assert (step["built"], step["regions"]) == ("yes", "1")
+
+
+@pytest.mark.parametrize("buses, scanning, scanned, mapped", [
+    ("0,0,255", "0 1 255", "0 1 1", "0"),
+    ("3,0,255", "0 1 255", "0 1 1", "0"),
+    ("3,128,191", "128 129 191", "128 129 129", "128"),
+], ids=["the only bridge", "a second one", "one whose root bus is 128"])
+def test_registers_hold_the_bridge_s_own_bus_numbers(core, buses, scanning, scanned, mapped):
+    """The library's numbers run on from one host bridge to the next; the hardware has its own."""
+    step = core(OUTBOUND, IDENTITY, "build", f"buses={buses}", "bridge")[-1]
+    assert (step["scanning"], step["scanned"], step["mapped"]) == (scanning, scanned, mapped)
+
+
 # What a device behind the 64 MiB window of OUTBOUND gets (pci_auto.c). A register reads its size as the bits that
 # stay 0 after all ones were written, with its type in the low four.
 MEMORY, MASTER = 2, 4                               # the command register's bits

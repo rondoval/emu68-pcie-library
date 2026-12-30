@@ -31,7 +31,7 @@
 
 /**
  * pci_msg_choose() - select what receives the messages of the controller's devices
- * @pcie:           The controller, zeroed except for sysBase, host and hb
+ * @pcie:           The controller, zeroed except for sysBase, host, module_bridge and bridge
  * @DeviceTreeBase: devicetree.resource
  *
  * Selects the block that the bridge's module reports in hb_MsgBlock if

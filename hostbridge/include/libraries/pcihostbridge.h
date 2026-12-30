@@ -14,7 +14,21 @@
  *
  * HBAttach() brings the bridge up and returns the structure below, which
  * tells pcie.library everything it needs to know about it.  The module owns
- * the structure until HBDetach(); pcie.library only reads it.
+ * the structure until HBDetach(); pcie.library reads it once, when HBAttach()
+ * returns.
+ *
+ * Library and module need not be of the same age:
+ *
+ *   A new field goes to the end of struct PCIHostBridge, and 0 in it means what
+ *   a module without it does.  The library takes the fields the module's
+ *   hb_StructSize covers and 0 for the rest.  It does not see fields that are
+ *   newer than itself.
+ *   What an older library must not overlook is a flag in hb_Flags: the library
+ *   refuses a bridge with a flag it does not know.
+ *   A new call goes to the end of pcihostbridge.sfd.  Before the library makes
+ *   a call beyond HBSetIntMask() it checks that the module's lib_NegSize
+ *   reaches it.
+ *   struct PCIWindow never changes, because the windows are arrays.
  */
 
 #ifndef LIBRARIES_PCIHOSTBRIDGE_H
@@ -41,7 +55,10 @@ struct PCIWindow
     ULONG pw_Size[2];    /* length in bytes */
 };
 
-/* pw_Flags: the address space of an outbound window; memory unless PCIWF_IO */
+/*
+ * pw_Flags: the address space of an outbound window; memory unless PCIWF_IO.
+ * The library leaves out an outbound window with a flag it does not know.
+ */
 #define PCIWF_IO       (1UL << 0) /* I/O space */
 #define PCIWF_PREFETCH (1UL << 1) /* prefetchable memory */
 
@@ -67,6 +84,11 @@ struct PCIWindow
  * interrupt.library, and uses them only if their address is inside
  * hb_MsgWindow, because a write to any other address is lost.  If that fails,
  * it uses the bridge's own slots, so a module sets hb_MsgSlots in both cases.
+ *
+ * Bus numbers are the bridge's own, those in the "bus-range" of its node: the
+ * root bus is hb_FirstBus, and HBMapConfig() and the bus number registers of
+ * the PCI-to-PCI bridges get numbers from there on.  The numbers a driver sees
+ * differ from them when there are several host bridges.
  */
 struct PCIHostBridge
 {
@@ -74,8 +96,8 @@ struct PCIHostBridge
     UWORD             hb_MsgSlots;      /* message interrupt slots; 0: pin interrupts only */
     ULONG             hb_MsgAddress[2]; /* PCI bus address a device writes its message to */
     UWORD             hb_MsgData;       /* message value of slot 0 */
-    UBYTE             hb_FirstBus;      /* bus numbers the bridge decodes, */
-    UBYTE             hb_LastBus;       /* relative to its own root bus 0 */
+    UBYTE             hb_FirstBus;      /* number of the root bus */
+    UBYTE             hb_LastBus;       /* highest bus number the bridge decodes */
     UWORD             hb_OutboundCount;
     UWORD             hb_InboundCount;
     struct PCIWindow *hb_Outbound;
@@ -83,7 +105,18 @@ struct PCIHostBridge
     CONST_STRPTR      hb_Name;          /* for log lines */
     APTR              hb_MsgBlock;      /* node of an interrupt controller that can receive the messages, or NULL */
     struct PCIWindow *hb_MsgWindow;     /* the PCI addresses forwarded to hb_MsgBlock; NULL without one */
+    ULONG             hb_Flags;         /* PCIHBF_* */
 };
+
+/*
+ * hb_Flags: what pcie.library has to do differently for this bridge.
+ *
+ * PCIHBF_KEEP_SETUP  The firmware has set up the buses behind the bridge, and
+ *                    devices may be running.  The library keeps the bus numbers,
+ *                    the windows of the PCI-to-PCI bridges and the BARs as they
+ *                    are.  HBDetach() leaves the bridge running.
+ */
+#define PCIHBF_KEEP_SETUP (1UL << 0)
 
 /*
  * Interrupt sources of a bridge, as HBAddIntServer(), HBRemIntServer() and

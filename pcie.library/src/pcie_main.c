@@ -185,6 +185,13 @@ static void pcie_ctrl_add_window(struct pci_controller *ctrl, const struct PCIWi
         return;
     }
 
+    if ((win->pw_Flags & ~(PCIWF_IO | PCIWF_PREFETCH)) != 0)
+    {
+        Kprintf("[pcie] %s: outbound window at 0x%lx%08lx is of an unknown kind (flags 0x%lx), ignoring\n", __func__,
+                (ULONG)(bus >> 32), (ULONG)bus, win->pw_Flags);
+        return;
+    }
+
     u32 flags = PCI_REGION_MEM;
     if (win->pw_Flags & PCIWF_IO)
         flags = PCI_REGION_IO;
@@ -207,15 +214,15 @@ static void pcie_ctrl_add_window(struct pci_controller *ctrl, const struct PCIWi
  */
 static BOOL pcie_ctrl_add_ram(struct pci_controller *ctrl, u32 start, u32 end)
 {
-    const struct PCIHostBridge *hb = ctrl->hb;
+    const struct PCIHostBridge *bridge = &ctrl->bridge;
     const bus_addr_t bus = start + ctrl->dma_offset;
 
     if (bus > PCI_ADDR_MAX || end - start - 1u > PCI_ADDR_MAX - bus)
         return FALSE;
 
-    for (u32 i = 0; i < hb->hb_InboundCount; i++)
+    for (u32 i = 0; i < bridge->hb_InboundCount; i++)
     {
-        const struct PCIWindow *win = &hb->hb_Inbound[i];
+        const struct PCIWindow *win = &bridge->hb_Inbound[i];
         const u32 first = (u32)win->pw_Virtual;
 
         if (start < first || end - first > pci_window_u64(win->pw_Size))
@@ -245,20 +252,20 @@ static BOOL pcie_ctrl_add_ram(struct pci_controller *ctrl, u32 start, u32 end)
 static s32 pcie_ctrl_build_regions(struct pci_controller *ctrl)
 {
     struct ExecBase *SysBase = ctrl->sysBase;
-    const struct PCIHostBridge *hb = ctrl->hb;
+    const struct PCIHostBridge *bridge = &ctrl->bridge;
 
-    if (hb->hb_InboundCount == 0)
+    if (bridge->hb_InboundCount == 0)
         return -EINVAL;
-    ctrl->dma_offset = pci_window_u64(hb->hb_Inbound->pw_BusAddr) - (u32)hb->hb_Inbound->pw_Virtual;
-    Kprintf("[pcie] %s: %s: bus address = 68k address + 0x%lx%08lx\n", __func__, hb->hb_Name,
+    ctrl->dma_offset = pci_window_u64(bridge->hb_Inbound->pw_BusAddr) - (u32)bridge->hb_Inbound->pw_Virtual;
+    Kprintf("[pcie] %s: %s: bus address = 68k address + 0x%lx%08lx\n", __func__, bridge->hb_Name,
             (ULONG)(ctrl->dma_offset >> 32), (ULONG)ctrl->dma_offset);
 
-    ctrl->regions = AllocVec(((ULONG)hb->hb_OutboundCount + CONFIG_NR_DRAM_BANKS) * sizeof(struct pci_region), MEMF_CLEAR);
+    ctrl->regions = AllocVec(((ULONG)bridge->hb_OutboundCount + CONFIG_NR_DRAM_BANKS) * sizeof(struct pci_region), MEMF_CLEAR);
     if (!ctrl->regions)
         return -ENOMEM;
 
-    for (u32 i = 0; i < hb->hb_OutboundCount; i++)
-        pcie_ctrl_add_window(ctrl, &hb->hb_Outbound[i]);
+    for (u32 i = 0; i < bridge->hb_OutboundCount; i++)
+        pcie_ctrl_add_window(ctrl, &bridge->hb_Outbound[i]);
 
     Forbid();
     u32 banks = 0;
@@ -289,7 +296,7 @@ static s32 pcie_ctrl_build_regions(struct pci_controller *ctrl)
  */
 void pcie_ctrl_dma_window(const struct pci_controller *ctrl, struct dt_dma_window *window)
 {
-    const struct PCIWindow *inbound = ctrl->hb->hb_Inbound;
+    const struct PCIWindow *inbound = ctrl->bridge.hb_Inbound;
     const u32 start = (u32)inbound->pw_Virtual;
     const u64 size = pci_window_u64(inbound->pw_Size);
 
@@ -326,7 +333,7 @@ static void pcie_ctrl_delete(struct pci_controller *ctrl)
     struct Library *PCIHostBridgeBase = ctrl->host;
 
     pci_msg_release(ctrl);
-    HBDetach(ctrl->hb);
+    HBDetach(ctrl->module_bridge);
     CloseLibrary(ctrl->host);
 
     /* The root bus, the bus the scan made for each bridge it found, and the
@@ -345,12 +352,13 @@ static void pcie_ctrl_delete(struct pci_controller *ctrl)
 }
 
 /*
- * Make the controller of a bridge that @host has just attached as @hb, and
- * enumerate what is behind it.  Takes over both: on failure the bridge is
- * detached and the module closed.
+ * Make the controller of a bridge that @host has just attached as @module_bridge, and
+ * enumerate what is behind it.  @bridge is the library's copy of its description.
+ * Takes over the module and the bridge: on failure the bridge is detached and
+ * the module closed.
  */
-static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct Library *host, struct PCIHostBridge *hb, u32 first_bus,
-                                               APTR DeviceTreeBase)
+static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct Library *host, struct PCIHostBridge *module_bridge,
+                                               const struct PCIHostBridge *bridge, u32 first_bus, APTR DeviceTreeBase)
 {
     struct ExecBase *SysBase = base->sysBase;
     struct pci_controller *ctrl = AllocMem(sizeof(*ctrl), MEMF_CLEAR | MEMF_PUBLIC);
@@ -359,7 +367,7 @@ static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct 
     {
         Kprintf("[pcie] %s: out of memory for the controller\n", __func__);
         struct Library *PCIHostBridgeBase = host;
-        HBDetach(hb);
+        HBDetach(module_bridge);
         CloseLibrary(host);
         if (ctrl)
             FreeMem(ctrl, sizeof(*ctrl));
@@ -371,7 +379,8 @@ static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct 
     ctrl->sysBase = SysBase;
     ctrl->clock = base->clock;
     ctrl->host = host;
-    ctrl->hb = hb;
+    ctrl->module_bridge = module_bridge;
+    ctrl->bridge = *bridge;
     pci_msg_choose(ctrl, DeviceTreeBase);
     ctrl->bus_number_base = first_bus;
     ctrl->bus_number_last = first_bus;
@@ -380,7 +389,7 @@ static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct 
     _NewMinList(&root->devices);
     root->controller = ctrl;
     root->sysBase = SysBase;
-    strlcpy(root->name, (const char *)hb->hb_Name, sizeof(root->name));
+    strlcpy(root->name, (const char *)bridge->hb_Name, sizeof(root->name));
     root->bus_number = first_bus;
     ctrl->root_bus = root;
     AddTailMinList(&ctrl->buses, (struct MinNode *)root);
@@ -392,13 +401,13 @@ static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct 
         res = pci_auto_config_devices(root);
     if (res < 0)
     {
-        Kprintf("[pcie] %s: %s: enumeration failed (%ld)\n", __func__, hb->hb_Name, (LONG)res);
+        Kprintf("[pcie] %s: %s: enumeration failed (%ld)\n", __func__, bridge->hb_Name, (LONG)res);
         pcie_ctrl_delete(ctrl);
         return NULL;
     }
 
     pci_host_bus_ready(ctrl);
-    Kprintf("[pcie] %s: %s: buses %ld..%ld\n", __func__, hb->hb_Name, ctrl->bus_number_base, ctrl->bus_number_last);
+    Kprintf("[pcie] %s: %s: buses %ld..%ld\n", __func__, bridge->hb_Name, ctrl->bus_number_base, ctrl->bus_number_last);
     return ctrl;
 }
 
@@ -407,15 +416,61 @@ static struct pci_controller *pcie_ctrl_create(struct PCIELibBase *base, struct 
 static const char hostbridge_suffix[] = ".hostbridge";
 
 /*
+ * The structure the first modules returned ends where hb_Flags begins.  Every
+ * later library takes it, so this never changes, and neither does the layout
+ * before it or that of a window.
+ */
+#define HOSTBRIDGE_SIZE_MIN __builtin_offsetof(struct PCIHostBridge, hb_Flags)
+#ifndef __INTELLISENSE__
+_Static_assert(HOSTBRIDGE_SIZE_MIN == 40, "the layout modules are built with");
+_Static_assert(sizeof(struct PCIWindow) == 32, "the layout modules are built with");
+#endif
+
+/* The PCIHBF_* flags this library can do what they ask for: none yet. */
+#define HOSTBRIDGE_FLAGS_KNOWN 0UL
+
+/**
+ * pcie_read_bridge() - Copy a module's description of its bridge.
+ * @name: the module, for the log.
+ * @module_bridge: what its HBAttach() returned; shorter than the type from an older module, longer from a newer one.
+ * @bridge: filled in, with 0 in the fields the module does not have.
+ *
+ * Return: FALSE if this library cannot drive the bridge: the module is older
+ * than any it supports, or asks for something it does not know.
+ */
+static BOOL pcie_read_bridge(const char *name, const struct PCIHostBridge *module_bridge, struct PCIHostBridge *bridge)
+{
+    const ULONG size = module_bridge->hb_StructSize;
+    (void)name; /* only the debug log has it */
+
+    if (size < HOSTBRIDGE_SIZE_MIN)
+    {
+        Kprintf("[pcie] %s: %s is too old for this library\n", __func__, name);
+        return FALSE;
+    }
+    memset(bridge, 0, sizeof(*bridge));
+    memcpy(bridge, module_bridge, size < sizeof(*bridge) ? size : sizeof(*bridge));
+
+    if ((bridge->hb_Flags & ~HOSTBRIDGE_FLAGS_KNOWN) != 0)
+    {
+        Kprintf("[pcie] %s: %s needs a newer pcie.library (flags 0x%lx)\n", __func__, name, bridge->hb_Flags);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/*
  * Find the module for a device-tree node and let it attach the bridge.
  *
  * "compatible" lists what the node is, most specific first, as
  * "vendor,device" strings.  Each names a module: "brcm,bcm2711-pcie" is
  * bcm2711-pcie.hostbridge, in LIBS: or resident.  The first module that
  * opens and attaches wins; a module returns NULL for a node it does not
- * drive.
+ * drive.  Returns what that module's HBAttach() did, and the library's copy of
+ * it in @bridge.
  */
-static struct PCIHostBridge *pcie_attach_node(struct ExecBase *SysBase, APTR DeviceTreeBase, APTR node, struct Library **hostp)
+static struct PCIHostBridge *pcie_attach_node(struct ExecBase *SysBase, APTR DeviceTreeBase, APTR node, struct Library **hostp,
+                                              struct PCIHostBridge *bridge)
 {
     const char *compatible;
     for (u32 index = 0; (compatible = (const char *)CDT_GetCompatible(DeviceTreeBase, node, index)) != NULL; index++)
@@ -434,18 +489,15 @@ static struct PCIHostBridge *pcie_attach_node(struct ExecBase *SysBase, APTR Dev
             struct Library *PCIHostBridgeBase = OpenLibrary((CONST_STRPTR)name, 0);
             if (PCIHostBridgeBase != NULL)
             {
-                struct PCIHostBridge *hb = HBAttach(node);
-                if (hb != NULL && hb->hb_StructSize >= sizeof(*hb))
+                struct PCIHostBridge *module_bridge = HBAttach(node);
+                if (module_bridge != NULL && pcie_read_bridge(name, module_bridge, bridge))
                 {
                     Kprintf("[pcie] %s: %s attached by %s\n", __func__, DT_GetKeyName(node), name);
                     *hostp = PCIHostBridgeBase;
-                    return hb;
+                    return module_bridge;
                 }
-                if (hb != NULL)
-                {
-                    Kprintf("[pcie] %s: %s is older than this library\n", __func__, name);
-                    HBDetach(hb);
-                }
+                if (module_bridge != NULL)
+                    HBDetach(module_bridge);
                 CloseLibrary(PCIHostBridgeBase);
             }
             else
@@ -480,13 +532,14 @@ static void pcie_attach_tree(struct PCIELibBase *base, APTR DeviceTreeBase, APTR
                 continue;
 
             struct Library *host;
-            struct PCIHostBridge *hb = pcie_attach_node(SysBase, DeviceTreeBase, child, &host);
-            if (hb != NULL)
+            struct PCIHostBridge bridge;
+            struct PCIHostBridge *module_bridge = pcie_attach_node(SysBase, DeviceTreeBase, child, &host, &bridge);
+            if (module_bridge != NULL)
             {
                 /* Bus numbers run on from the controller before */
                 u32 first_bus = _IsMinListEmpty(&base->controllers) ? 0
                     : ((struct pci_controller *)base->controllers.mlh_TailPred)->bus_number_last + 1;
-                struct pci_controller *ctrl = pcie_ctrl_create(base, host, hb, first_bus, DeviceTreeBase);
+                struct pci_controller *ctrl = pcie_ctrl_create(base, host, module_bridge, &bridge, first_bus, DeviceTreeBase);
                 if (ctrl != NULL)
                     AddTailMinList(&base->controllers, &ctrl->node);
                 continue; /* what is below an attached bridge is its buses */

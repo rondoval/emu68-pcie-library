@@ -19,6 +19,7 @@
 #include <debug.h>
 #include <timing.h>
 #include <pci_auto.h>
+#include <pci_host.h>
 #include <pci_probe.h>
 #include <pci_io.h>
 #include <pci_capability.h>
@@ -532,10 +533,10 @@ void pciauto_prescan_setup_bridge(struct pci_bus *brd)
 	io_32 &= PCI_IO_RANGE_TYPE_MASK;
 
 	/* Configure bus number registers */
-	pci_write_config8(dev, PCI_PRIMARY_BUS, PCI_BUS(pci_get_bdf(dev)) - ctlr->bus_number_base);
-	pci_write_config8(dev, PCI_SECONDARY_BUS, brd->bus_number - ctlr->bus_number_base);
-	pci_write_config8(dev, PCI_SUBORDINATE_BUS, 0xff);
-	KprintfT("[pcie] %s: Bus %ld primary bus set to %ld, secondary bus set to %ld\n", __func__, brd->bus_number, PCI_BUS(pci_get_bdf(dev)) - ctlr->bus_number_base, brd->bus_number - ctlr->bus_number_base);
+	pci_write_config8(dev, PCI_PRIMARY_BUS, pci_host_bus(ctlr, PCI_BUS(pci_get_bdf(dev))));
+	pci_write_config8(dev, PCI_SECONDARY_BUS, pci_host_bus(ctlr, brd->bus_number));
+	pci_write_config8(dev, PCI_SUBORDINATE_BUS, ctlr->bridge.hb_LastBus);
+	KprintfT("[pcie] %s: Bus %ld primary bus set to %ld, secondary bus set to %ld\n", __func__, brd->bus_number, pci_host_bus(ctlr, PCI_BUS(pci_get_bdf(dev))), pci_host_bus(ctlr, brd->bus_number));
 
 	if (pci_mem)
 	{
@@ -628,7 +629,7 @@ void pciauto_postscan_setup_bridge(struct pci_bus *bus)
 	struct pci_device *dev = bus->pci_bridge;
 
 	/* Configure bus number registers */
-	pci_write_config8(dev, PCI_SUBORDINATE_BUS, bus->bus_number_last_sub - ctlr_hose->bus_number_base);
+	pci_write_config8(dev, PCI_SUBORDINATE_BUS, pci_host_bus(ctlr_hose, bus->bus_number_last_sub));
 	KprintfT("[pcie] %s: Bus %ld subordinate bus set to %ld\n", __func__, bus->bus_number, bus->bus_number_last_sub);
 
 	if (pci_mem)

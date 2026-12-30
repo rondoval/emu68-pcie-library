@@ -884,7 +884,8 @@ node.  Name your module after the node it drives and return NULL for a node you 
 
 `struct PCIHostBridge` describes the bridge as data, filled once in `HBAttach` and read-only
 afterwards: the outbound windows (where device BARs go, with the 68k address of each), the
-inbound windows (the RAM a device may reach, with the 68k address of each), the bus numbers it decodes, and its message
+inbound windows (the RAM a device may reach, with the 68k address of each), the bus numbers it
+decodes (`hb_FirstBus` is the root bus, as in the node's `bus-range`), and its message
 interrupts: how many slots, and the address and first data value a device must write to raise
 one.  Slot *n* is data value `hb_MsgData + n`.
 
@@ -905,6 +906,23 @@ module therefore always provides its own slots too, if it has any.
 There must be at least one inbound window, or the library refuses the bridge.  The bus address
 minus the 68k address of the first is the offset drivers get as `PRM_DMAOffset`, so it has to be
 the same in all of them.
+
+**A module and the library need not be of the same age.**  Set `hb_StructSize` to
+`sizeof(struct PCIHostBridge)` and clear every field you do not use.  Then:
+
+| What a later version adds | Older module, newer library | Newer module, older library |
+|---|---|---|
+| A field, at the end of the structure | The library reads 0, which means what the module does without it | The library does not see it |
+| A flag in `hb_Flags` | Not set | The library refuses the bridge and calls `HBDetach`, as it cannot do what the flag asks |
+| A kind of outbound window in `pw_Flags` | Not used | The library leaves the window out |
+| A call, at the end of the SFD | The library sees from `lib_NegSize` that the module lacks it, and does without | Never called |
+
+So if a library that does not know your new field would do harm, the field needs a flag as well.
+`struct PCIWindow` never changes, because the windows are arrays.
+
+`PCIHBF_KEEP_SETUP` is the first flag.  It is for a machine whose firmware has set up the devices, and
+asks the library to keep bus numbers, bridge windows and BARs as they are.  `pcie.library` 3.0
+defines it but cannot do it yet, and refuses a bridge that sets it.
 
 What stays on which side:
 

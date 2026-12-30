@@ -101,6 +101,11 @@ On all machines:
   controller outside the bridge that can receive messages, and the PCI addresses the bridge
   forwards to it. The library refuses a module built without them, so install the library and the
   modules together.
+- **Host-bridge modules and the library can be updated separately from now on.** The library takes a
+  module built with an older `struct PCIHostBridge` and reads 0 for the fields it lacks. It refuses
+  one that sets a flag in the new field `hb_Flags` that it does not know. See the developer guide, §16.
+- **`hb_FirstBus` is the number of the bridge's root bus,** and `HBMapConfig()` gets the bridge's own
+  bus numbers. Nothing changes for a bridge whose root bus is 0, as on every Pi.
 - **`PRM_PCIToHostOffset` has openpci's meaning now:** what to add to a PCI address in the memory
   window to get its 68k address, `0x3a000000` on a CM4. It was always 0, which was wrong for that
   use. A program that took it for the offset of DMA addresses has to use `PRM_DMAOffset`; none of

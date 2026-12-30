@@ -14,7 +14,8 @@ struct PCIHostBridge *HBAttach(APTR dtNode) (A0)
 * -36: Shut the bridge down and free the structure
 void HBDetach(struct PCIHostBridge *bridge) (A0)
 * -42: The 4 KiB of configuration space (little-endian) of one function, NULL
-* when it cannot be reached; valid until the next HBMapConfig
+* when it cannot be reached; valid until the next HBMapConfig. The root bus is
+* hb_FirstBus
 APTR HBMapConfig(struct PCIHostBridge *bridge, ULONG bus, ULONG devfn) (A0,D0,D1)
 * -48: pcie.library has enumerated the buses and assigned every BAR
 void HBBusReady(struct PCIHostBridge *bridge) (A0)

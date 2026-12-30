@@ -26,11 +26,11 @@
 /* ---- the selection ---- */
 
 /* Return TRUE if the bridge forwards a write to PCI address @address to hb_MsgBlock. */
-static BOOL msg_is_forwarded(const struct PCIHostBridge *hb, u64 address)
+static BOOL msg_is_forwarded(const struct PCIHostBridge *bridge, u64 address)
 {
-	const u64 start = pci_window_u64(hb->hb_MsgWindow->pw_BusAddr);
+	const u64 start = pci_window_u64(bridge->hb_MsgWindow->pw_BusAddr);
 
-	return address >= start && address - start < pci_window_u64(hb->hb_MsgWindow->pw_Size);
+	return address >= start && address - start < pci_window_u64(bridge->hb_MsgWindow->pw_Size);
 }
 
 /*
@@ -40,13 +40,13 @@ static BOOL msg_is_forwarded(const struct PCIHostBridge *hb, u64 address)
  * @InterruptBase is NULL if interrupt.library did not open.
  * Return: NULL if the block can be used, otherwise the reason, for the log.
  */
-static const char *msg_block_fault(const struct PCIHostBridge *hb, struct Library *InterruptBase)
+static const char *msg_block_fault(const struct PCIHostBridge *bridge, struct Library *InterruptBase)
 {
 	if (InterruptBase == NULL)
 		return "there is no " INTERRUPTNAME;
 
 	struct InterruptMessage probe;
-	const LONG error = AllocInterruptMessages(hb->hb_MsgBlock, 1, 0, &probe);
+	const LONG error = AllocInterruptMessages(bridge->hb_MsgBlock, 1, 0, &probe);
 
 	if (error == INTERR_NO_CONTROLLER)
 		return INTERRUPTNAME " has no driver for it";
@@ -54,7 +54,7 @@ static const char *msg_block_fault(const struct PCIHostBridge *hb, struct Librar
 		return "its driver allocates no message";
 
 	FreeInterruptMessages(&probe, 1);
-	if (!msg_is_forwarded(hb, (u64)probe.im_AddressHigh << 32 | probe.im_AddressLow))
+	if (!msg_is_forwarded(bridge, (u64)probe.im_AddressHigh << 32 | probe.im_AddressLow))
 		return "the bridge does not forward writes to its message address";
 	return NULL;
 }
@@ -62,20 +62,20 @@ static const char *msg_block_fault(const struct PCIHostBridge *hb, struct Librar
 void pci_msg_choose(struct pci_controller *pcie, APTR DeviceTreeBase)
 {
 	struct ExecBase *SysBase = pcie->sysBase;
-	const struct PCIHostBridge *hb = pcie->hb;
+	const struct PCIHostBridge *bridge = &pcie->bridge;
 
-	pcie->msg_receiver = (const char *)hb->hb_Name;
-	pcie->slot_count = hb->hb_MsgSlots < MSI_MAX_VECTORS ? hb->hb_MsgSlots : MSI_MAX_VECTORS;
-	if (hb->hb_MsgBlock == NULL)
+	pcie->msg_receiver = (const char *)bridge->hb_Name;
+	pcie->slot_count = bridge->hb_MsgSlots < MSI_MAX_VECTORS ? bridge->hb_MsgSlots : MSI_MAX_VECTORS;
+	if (bridge->hb_MsgBlock == NULL)
 		return;
 
-	const char *block_name = (const char *)DT_GetKeyName(hb->hb_MsgBlock);
+	const char *block_name = (const char *)DT_GetKeyName(bridge->hb_MsgBlock);
 	struct Library *InterruptBase = OpenLibrary((CONST_STRPTR)INTERRUPTNAME, INTERRUPT_VERSION);
-	const char *fault = msg_block_fault(hb, InterruptBase);
+	const char *fault = msg_block_fault(bridge, InterruptBase);
 
 	if (fault != NULL)
 	{
-		Kprintf("[pcie] %s: cannot use %s for message interrupts: %s. Using the bridge's %ld slots\n", hb->hb_Name,
+		Kprintf("[pcie] %s: cannot use %s for message interrupts: %s. Using the bridge's %ld slots\n", bridge->hb_Name,
 				block_name, fault, pcie->slot_count);
 		if (InterruptBase != NULL)
 			CloseLibrary(InterruptBase);
@@ -84,7 +84,7 @@ void pci_msg_choose(struct pci_controller *pcie, APTR DeviceTreeBase)
 
 	pcie->interrupt_base = InterruptBase;
 	pcie->msg_receiver = block_name;
-	Kprintf("[pcie] %s: message interrupts are received by %s\n", hb->hb_Name, block_name);
+	Kprintf("[pcie] %s: message interrupts are received by %s\n", bridge->hb_Name, block_name);
 }
 
 void pci_msg_release(struct pci_controller *pcie)
@@ -99,13 +99,13 @@ void pci_msg_release(struct pci_controller *pcie)
 /* ---- the bridge's own slots ---- */
 
 /* Describe the message of @slot: all slots have one address, and consecutive values. */
-static void slot_message(const struct PCIHostBridge *hb, u32 slot, struct InterruptMessage *message)
+static void slot_message(const struct PCIHostBridge *bridge, u32 slot, struct InterruptMessage *message)
 {
 	message->im_Number = slot;
 	message->im_Flags = 0;
-	message->im_AddressHigh = hb->hb_MsgAddress[0];
-	message->im_AddressLow = hb->hb_MsgAddress[1];
-	message->im_Data = (u16)(hb->hb_MsgData + slot);
+	message->im_AddressHigh = bridge->hb_MsgAddress[0];
+	message->im_AddressLow = bridge->hb_MsgAddress[1];
+	message->im_Data = (u16)(bridge->hb_MsgData + slot);
 }
 
 /* pci_msg_alloc_any() for the bridge's slots */
@@ -118,7 +118,7 @@ static u32 slots_alloc_any(struct pci_controller *pcie, u32 n, struct InterruptM
 		if (pcie->slots_used & BIT(slot))
 			continue;
 		pcie->slots_used |= BIT(slot);
-		slot_message(pcie->hb, slot, &messages[count++]);
+		slot_message(&pcie->bridge, slot, &messages[count++]);
 	}
 	return count;
 }
@@ -134,7 +134,7 @@ static BOOL slots_alloc_block(struct pci_controller *pcie, u32 n, struct Interru
 			continue;
 		pcie->slots_used |= block << first;
 		for (u32 i = 0; i < n; i++)
-			slot_message(pcie->hb, first + i, &messages[i]);
+			slot_message(&pcie->bridge, first + i, &messages[i]);
 		return TRUE;
 	}
 	return FALSE;
@@ -150,7 +150,7 @@ u32 pci_msg_alloc_any(struct pci_controller *pcie, u32 n, struct InterruptMessag
 		return slots_alloc_any(pcie, n, messages);
 
 	/* The call allocates all @n messages or none, and does not tell how many are free: retry with fewer */
-	while (n > 0 && AllocInterruptMessages(pcie->hb->hb_MsgBlock, n, 0, messages) != INTERR_OK)
+	while (n > 0 && AllocInterruptMessages(pcie->bridge.hb_MsgBlock, n, 0, messages) != INTERR_OK)
 		n--;
 	return n;
 }
@@ -161,7 +161,7 @@ BOOL pci_msg_alloc_block(struct pci_controller *pcie, u32 n, struct InterruptMes
 
 	if (InterruptBase == NULL)
 		return slots_alloc_block(pcie, n, messages);
-	return AllocInterruptMessages(pcie->hb->hb_MsgBlock, n, INTMF_BLOCK, messages) == INTERR_OK;
+	return AllocInterruptMessages(pcie->bridge.hb_MsgBlock, n, INTMF_BLOCK, messages) == INTERR_OK;
 }
 
 void pci_msg_free(struct pci_controller *pcie, const struct InterruptMessage *messages, u32 n)
@@ -196,7 +196,7 @@ LONG pci_msg_add_server(struct pci_controller *pcie, const struct InterruptMessa
 	if (error == INTERR_OK)
 		return PCIHB_OK;
 
-	Kprintf("[pcie] %s: cannot add a server to interrupt %lu: error %ld\n", pcie->hb->hb_Name, message->im_Number, error);
+	Kprintf("[pcie] %s: cannot add a server to interrupt %lu: error %ld\n", pcie->bridge.hb_Name, message->im_Number, error);
 	return PCIHB_ERR_FAIL;
 }
 

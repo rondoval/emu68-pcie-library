@@ -28,10 +28,22 @@ static inline u64 pci_window_u64(const ULONG *pair)
 }
 
 /**
+ * pci_host_bus() - the number a host bridge has for a bus
+ * @ctlr: Controller the bus is behind
+ * @bus:  The library's number, which runs on from one controller to the next
+ *
+ * Return: the bridge's own, as its devices' registers and HBMapConfig() use it.
+ */
+static inline u32 pci_host_bus(const struct pci_controller *ctlr, u32 bus)
+{
+	return bus - ctlr->bus_number_base + ctlr->bridge.hb_FirstBus;
+}
+
+/**
  * pci_host_map_config() - the configuration space of one function
  * @ctlr:  Controller the function is behind
  * @bdf:   Its bus/device/function, see PCI_BDF(); the bus number is the
- *         library's, which the wrapper makes relative to the bridge
+ *         library's, which the wrapper turns into the bridge's
  *
  * The pointer is valid until the next call for the same controller: a bridge
  * may have one window that it switches between functions.  Callers hold the
@@ -43,7 +55,7 @@ static inline u64 pci_window_u64(const ULONG *pair)
 static inline volatile u8 *pci_host_map_config(const struct pci_controller *ctlr, pci_dev_t bdf)
 {
 	struct Library *PCIHostBridgeBase = ctlr->host;
-	return (volatile u8 *)HBMapConfig(ctlr->hb, (ULONG)PCI_BUS(bdf) - ctlr->bus_number_base,
+	return (volatile u8 *)HBMapConfig(ctlr->module_bridge, pci_host_bus(ctlr, PCI_BUS(bdf)),
 									  (PCI_DEV(bdf) << 3) | PCI_FUNC(bdf));
 }
 
@@ -51,27 +63,27 @@ static inline volatile u8 *pci_host_map_config(const struct pci_controller *ctlr
 static inline void pci_host_bus_ready(const struct pci_controller *ctlr)
 {
 	struct Library *PCIHostBridgeBase = ctlr->host;
-	HBBusReady(ctlr->hb);
+	HBBusReady(ctlr->module_bridge);
 }
 
 /* HBAddIntServer(): PCIHB_OK or a PCIHB_ERR_*; @source is a PCIHB_INT_*(). */
 static inline LONG pci_host_add_int_server(const struct pci_controller *ctlr, ULONG source, struct Interrupt *isr)
 {
 	struct Library *PCIHostBridgeBase = ctlr->host;
-	return HBAddIntServer(ctlr->hb, source, isr);
+	return HBAddIntServer(ctlr->module_bridge, source, isr);
 }
 
 static inline void pci_host_rem_int_server(const struct pci_controller *ctlr, ULONG source, struct Interrupt *isr)
 {
 	struct Library *PCIHostBridgeBase = ctlr->host;
-	HBRemIntServer(ctlr->hb, source, isr);
+	HBRemIntServer(ctlr->module_bridge, source, isr);
 }
 
 /* HBSetIntMask(): the runtime gate of a message slot, callable from an interrupt server. */
 static inline void pci_host_set_int_mask(const struct pci_controller *ctlr, ULONG source, BOOL masked)
 {
 	struct Library *PCIHostBridgeBase = ctlr->host;
-	HBSetIntMask(ctlr->hb, source, masked);
+	HBSetIntMask(ctlr->module_bridge, source, masked);
 }
 
 #endif /* _PCI_HOST_H */

@@ -9,9 +9,14 @@
  *     LogicCore <step>...
  *
  *     tree=<file>            the blob to serve
- *     attach                 pcie_attach_tree() from the root; every module opens and declines
+ *     module=<size>,<flags>  the modules take the nodes attach offers them, and return a struct
+ *                            PCIHostBridge of that size with these hb_Flags; behind it are bytes
+ *                            that are not the module's
+ *     attach                 pcie_attach_tree() from the root. Every module opens and declines, but
+ *                            for module=: then the bridges attached, with the flags of the first
  *     outbound=<bus>,<68k>,<size>
  *                            the bridge's memory window (its CPU address is OUTBOUND_CPU)
+ *     outbound-flags=<flags> its pw_Flags. After outbound=
  *     inbound=<bus high>,<bus low>,<68k>,<size high>,<size low>
  *                            an inbound window (its CPU address is the 68k's plus INBOUND_CPU_HIGH)
  *     ram=<start>,<end>      one more block of Fast RAM in Exec's list
@@ -23,6 +28,12 @@
  *
  * What the device gets (pci_auto.c):
  *
+ *     buses=<library>,<first>,<last>
+ *                            the library's number of the root bus, and the bridge's hb_FirstBus and
+ *                            hb_LastBus
+ *     bridge                 the device is a PCI-to-PCI bridge: its bus number registers while the
+ *                            bus behind it is scanned, and afterwards; and the bus number the module
+ *                            is asked for
  *     bar=<index>,<low>,<high>
  *                            the device has this base address register: what it reads after all
  *                            ones were written to it, and the same of the upper half of a 64-bit
@@ -79,7 +90,9 @@ enum CoreLvo : LONG
     LVO_RELEASE_SEMAPHORE = -570,
     LVO_OBTAIN_SEMAPHORE_SHARED = -678,
     LVO_HB_ATTACH = -30,
+    LVO_HB_DETACH = -36,
     LVO_HB_MAP_CONFIG = -42,
+    LVO_HB_BUS_READY = -48,
     LVO_HB_ADD_INT_SERVER = -54,
     LVO_HB_REM_INT_SERVER = -60,
     LVO_HB_SET_INT_MASK = -66,
@@ -117,6 +130,10 @@ enum CoreLvo : LONG
 #define BAR_ROM BARS             /* bar='s index of the expansion ROM */
 #define BAR_NUMBERS 3u           /* bar= */
 #define BAR_TYPE_BITS 0xFu       /* the bits of a base address register that writes do not change */
+#define MODULE_NUMBERS 2u        /* module= */
+#define MODULE_BYTES 64u         /* room for a structure longer than today's */
+#define NOT_THE_MODULES 0xA5     /* the bytes behind the module's structure */
+#define BUSES_NUMBERS 3u         /* buses= */
 #define UNTOUCHED 0x5A5A5A5Au    /* what a variable holds before a question */
 
 /* The library and the one device. */
@@ -124,7 +141,6 @@ struct Core
 {
     struct PCIELibBase base;
     struct Library *DeviceTreeBase; /* the served tree, NULL before tree= */
-    struct PCIHostBridge hb;
     struct PCIWindow outbound;
     struct PCIWindow inbound[INBOUND_MAX];
     struct pci_controller ctrl;
@@ -174,6 +190,17 @@ static ULONG offerCount;
 static char openedModule[HOSTBRIDGE_NAME_MAX];
 static struct Library *moduleBase;
 static LONG openModules;
+static LONG attachedBridges;
+
+/* What module= has the modules return: a structure of theirs, which need not be as long as ours. */
+static union
+{
+    struct PCIHostBridge hb;
+    UBYTE bytes[MODULE_BYTES];
+} moduleBridge;
+static BOOL moduleTakes;
+static struct PCIWindow moduleInbound; /* there has to be one */
+static ULONG mappedBus;                /* the bus number of the last HBMapConfig() */
 static LONG semaphoreNesting;
 
 /**
@@ -206,10 +233,10 @@ static void stub_close_library(struct Library *library asm("a1"))
 }
 
 /**
- * stub_attach() - HBAttach(): note the node, and decline it.
+ * stub_attach() - HBAttach(): note the node, and decline it unless module= came before.
  * @node: the node offered.
  *
- * Return: NULL.
+ * Return: NULL, or the bridge of module=.
  */
 static struct PCIHostBridge *stub_attach(APTR node asm("a0"))
 {
@@ -218,7 +245,29 @@ static struct PCIHostBridge *stub_attach(APTR node asm("a0"))
 
     if (offerCount < OFFERS_MAX)
         snprintf(offers[offerCount++], LOGIC_VALUE_TEXT, "%s %s", (const char *)DT_GetKeyName(node), openedModule);
-    return NULL;
+    if (!moduleTakes)
+        return NULL;
+    attachedBridges++;
+    return &moduleBridge.hb;
+}
+
+/**
+ * stub_detach() - HBDetach(), counted.
+ * @bridge: the bridge.
+ */
+static void stub_detach(struct PCIHostBridge *bridge asm("a0"))
+{
+    if (bridge == &moduleBridge.hb)
+        attachedBridges--;
+}
+
+/**
+ * stub_bus_ready() - HBBusReady().
+ * @bridge: the bridge.
+ */
+static void stub_bus_ready(struct PCIHostBridge *bridge asm("a0"))
+{
+    (void)bridge;
 }
 
 /**
@@ -246,8 +295,8 @@ static ULONG *bar_register(ULONG index)
 static APTR stub_map_config(struct PCIHostBridge *bridge asm("a0"), ULONG bus asm("d0"), ULONG devfn asm("d1"))
 {
     (void)bridge;
-    (void)bus;
     (void)devfn;
+    mappedBus = bus;
     for (ULONG i = 0; i <= BAR_ROM; i++)
     {
         ULONG *bar = bar_register(i);
@@ -485,7 +534,9 @@ static struct Core *core_create(void)
 {
     static const struct FakeFunction moduleFunctions[] = {
         {LVO_HB_ATTACH, (APTR)stub_attach},
+        {LVO_HB_DETACH, (APTR)stub_detach},
         {LVO_HB_MAP_CONFIG, (APTR)stub_map_config},
+        {LVO_HB_BUS_READY, (APTR)stub_bus_ready},
         {LVO_HB_ADD_INT_SERVER, (APTR)stub_hb_add},
         {LVO_HB_REM_INT_SERVER, (APTR)stub_hb_rem},
         {LVO_HB_SET_INT_MASK, (APTR)stub_hb_mask},
@@ -516,15 +567,15 @@ static struct Core *core_create(void)
 
     core.base.sysBase = exec;
     _NewMinList(&core.base.controllers);
-    core.hb.hb_StructSize = sizeof(core.hb);
-    core.hb.hb_Name = (CONST_STRPTR) "test";
-    core.hb.hb_Outbound = &core.outbound;
-    core.hb.hb_Inbound = core.inbound;
-    core.hb.hb_MsgAddress[1] = SLOT_ADDRESS_LOW;
-    core.hb.hb_MsgData = SLOT_FIRST_VALUE;
+    core.ctrl.bridge.hb_StructSize = sizeof(core.ctrl.bridge);
+    core.ctrl.bridge.hb_Name = (CONST_STRPTR) "test";
+    core.ctrl.bridge.hb_Outbound = &core.outbound;
+    core.ctrl.bridge.hb_Inbound = core.inbound;
+    core.ctrl.bridge.hb_MsgAddress[1] = SLOT_ADDRESS_LOW;
+    core.ctrl.bridge.hb_MsgData = SLOT_FIRST_VALUE;
     core.ctrl.sysBase = exec;
     core.ctrl.host = moduleBase;
-    core.ctrl.hb = &core.hb;
+    core.ctrl.module_bridge = &core.ctrl.bridge;
     core.bus.controller = &core.ctrl;
     core.device.bus = &core.bus;
     core.device.header_type = PCI_HEADER_TYPE_NORMAL;
@@ -574,6 +625,41 @@ static BOOL step_attach(void *context, const char *prefix, const char *operands)
         logic_key(key, prefix, ".offer.%lu", (unsigned long)i);
         kv_str(key, offers[i]);
     }
+    /* A bridge that was refused is not left attached, nor its module open */
+    logic_print_number(prefix, ".attached", (ULONG)attachedBridges);
+    openModules -= attachedBridges;
+    if (!_IsMinListEmpty(&core->base.controllers))
+    {
+        const struct pci_controller *ctrl = (struct pci_controller *)core->base.controllers.mlh_Head;
+        char key[LOGIC_KEY_TEXT];
+
+        logic_key(key, prefix, ".flags");
+        kv_hex(key, ctrl->bridge.hb_Flags);
+        logic_print_flag(prefix, ".own", ctrl->module_bridge == &moduleBridge.hb);
+    }
+    return TRUE;
+}
+
+/**
+ * step_module() - Have the modules take the nodes they are offered.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: the size of the structure they return, and its flags.
+ *
+ * Return: FALSE for other operands.
+ */
+static BOOL step_module(void *context, const char *prefix, const char *operands)
+{
+    ULONG numbers[MODULE_NUMBERS];
+
+    (void)context;
+    (void)prefix;
+    if (!logic_numbers(operands, numbers, MODULE_NUMBERS) || numbers[0] > MODULE_BYTES)
+        return FALSE;
+    moduleBridge.hb = (struct PCIHostBridge){.hb_StructSize = (UWORD)numbers[0], .hb_Name = (CONST_STRPTR) "module",
+                                             .hb_InboundCount = 1, .hb_Inbound = &moduleInbound, .hb_Flags = numbers[1]};
+    memset(&moduleBridge.bytes[numbers[0]], NOT_THE_MODULES, MODULE_BYTES - numbers[0]);
+    moduleTakes = TRUE;
     return TRUE;
 }
 
@@ -595,8 +681,24 @@ static BOOL step_outbound(void *context, const char *prefix, const char *operand
         return FALSE;
     core->outbound = (struct PCIWindow){.pw_BusAddr = {0, numbers[0]}, .pw_CPUAddr = {OUTBOUND_CPU_HIGH, 0},
                                         .pw_Virtual = (APTR)numbers[1], .pw_Size = {0, numbers[2]}};
-    core->hb.hb_OutboundCount = 1;
+    core->ctrl.bridge.hb_OutboundCount = 1;
     return TRUE;
+}
+
+/**
+ * step_outbound_flags() - Say what kind of window the bridge's is.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: its pw_Flags.
+ *
+ * Return: FALSE for other operands.
+ */
+static BOOL step_outbound_flags(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+
+    (void)prefix;
+    return logic_numbers(operands, &core->outbound.pw_Flags, 1);
 }
 
 /**
@@ -613,9 +715,9 @@ static BOOL step_inbound(void *context, const char *prefix, const char *operands
     ULONG numbers[INBOUND_NUMBERS];
 
     (void)prefix;
-    if (!logic_numbers(operands, numbers, INBOUND_NUMBERS) || core->hb.hb_InboundCount == INBOUND_MAX)
+    if (!logic_numbers(operands, numbers, INBOUND_NUMBERS) || core->ctrl.bridge.hb_InboundCount == INBOUND_MAX)
         return FALSE;
-    core->inbound[core->hb.hb_InboundCount++] = (struct PCIWindow){
+    core->inbound[core->ctrl.bridge.hb_InboundCount++] = (struct PCIWindow){
         .pw_BusAddr = {numbers[0], numbers[1]}, .pw_CPUAddr = {INBOUND_CPU_HIGH, numbers[2]},
         .pw_Virtual = (APTR)numbers[2], .pw_Size = {numbers[3], numbers[4]}};
     return TRUE;
@@ -779,6 +881,74 @@ static BOOL step_translate(void *context, const char *prefix, const char *operan
 }
 
 /**
+ * step_buses() - Say which bus numbers the bridge has, and which the library gave it.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: the library's number of the root bus, the bridge's, and the bridge's last.
+ *
+ * Return: FALSE for other operands.
+ */
+static BOOL step_buses(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    ULONG numbers[BUSES_NUMBERS];
+
+    (void)prefix;
+    if (!logic_numbers(operands, numbers, BUSES_NUMBERS))
+        return FALSE;
+    core->ctrl.bus_number_base = numbers[0];
+    core->bus.bus_number = numbers[0];
+    core->device.bdf = PCI_BDF(numbers[0], 0, 0);
+    core->ctrl.bridge.hb_FirstBus = (UBYTE)numbers[1];
+    core->ctrl.bridge.hb_LastBus = (UBYTE)numbers[2];
+    return TRUE;
+}
+
+/**
+ * print_bus_registers() - Print a PCI-to-PCI bridge's bus numbers: primary, secondary, subordinate.
+ * @core: the state.
+ * @prefix: the step's prefix.
+ * @suffix: the fact's name.
+ */
+static void print_bus_registers(struct Core *core, const char *prefix, const char *suffix)
+{
+    u8 primary, secondary, subordinate;
+    char text[LOGIC_VALUE_TEXT];
+
+    pci_read_config8(&core->device, PCI_PRIMARY_BUS, &primary);
+    pci_read_config8(&core->device, PCI_SECONDARY_BUS, &secondary);
+    pci_read_config8(&core->device, PCI_SUBORDINATE_BUS, &subordinate);
+    snprintf(text, sizeof(text), "%u %u %u", primary, secondary, subordinate);
+    logic_print_text(prefix, suffix, text);
+}
+
+/**
+ * step_bridge() - Set up the device as the bridge to one more bus.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: none.
+ *
+ * Return: FALSE for operands.
+ */
+static BOOL step_bridge(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    struct pci_bus behind = {.controller = &core->ctrl, .parent = &core->bus, .pci_bridge = &core->device,
+                             .bus_number = core->bus.bus_number + 1, .bus_number_last_sub = core->bus.bus_number + 1};
+
+    /* A bridge has two base address registers; its bus numbers are where a device has the third */
+    core->device.bars_num = 2;
+    for (ULONG i = 2; i < BARS; i++)
+        barResponse[i] = ~0UL;
+    pciauto_prescan_setup_bridge(&behind);
+    print_bus_registers(core, prefix, ".scanning");
+    pciauto_postscan_setup_bridge(&behind);
+    print_bus_registers(core, prefix, ".scanned");
+    logic_print_number(prefix, ".mapped", mappedBus);
+    return operands == NULL;
+}
+
+/**
  * step_bar() - Give the device a base address register.
  * @context: the state.
  * @prefix: the step's prefix.
@@ -876,7 +1046,7 @@ static BOOL step_slots(void *context, const char *prefix, const char *operands)
     (void)prefix;
     if (!logic_numbers(operands, &count, 1))
         return FALSE;
-    core->hb.hb_MsgSlots = (UWORD)count;
+    core->ctrl.bridge.hb_MsgSlots = (UWORD)count;
     return TRUE;
 }
 
@@ -894,8 +1064,8 @@ static BOOL step_receiver(void *context, const char *prefix, const char *operand
     struct Library *DeviceTreeBase = core->DeviceTreeBase;
 
     (void)prefix;
-    core->hb.hb_MsgBlock = DeviceTreeBase != NULL && operands != NULL ? DT_OpenKey((CONST_STRPTR)operands) : NULL;
-    return core->hb.hb_MsgBlock != NULL;
+    core->ctrl.bridge.hb_MsgBlock = DeviceTreeBase != NULL && operands != NULL ? DT_OpenKey((CONST_STRPTR)operands) : NULL;
+    return core->ctrl.bridge.hb_MsgBlock != NULL;
 }
 
 /**
@@ -917,7 +1087,7 @@ static BOOL step_window(void *context, const char *prefix, const char *operands)
     core->messageWindow.pw_BusAddr[0] = numbers[0];
     core->messageWindow.pw_BusAddr[1] = numbers[1];
     core->messageWindow.pw_Size[1] = numbers[2];
-    core->hb.hb_MsgWindow = &core->messageWindow;
+    core->ctrl.bridge.hb_MsgWindow = &core->messageWindow;
     return TRUE;
 }
 
@@ -1153,6 +1323,8 @@ static const struct LogicStep steps[] = {
     {"tags", step_tags},           {"unknown-tag", step_unknown_tag},
     {"translate", step_translate}, {"pool", step_pool},
     {"bar", step_bar},             {"configure", step_configure},
+    {"module", step_module},       {"outbound-flags", step_outbound_flags},
+    {"buses", step_buses},         {"bridge", step_bridge},
     {"slots", step_slots},         {"receiver", step_receiver}, {"window", step_window},
     {"intlib", step_intlib},
     {"choose", step_choose},       {"unchoose", step_unchoose},
