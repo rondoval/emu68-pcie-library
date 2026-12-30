@@ -108,12 +108,13 @@
 #define PLL_SETTLE_US 200
 
 /*
- * The slot's power, on the Raspberry Pi 5 board.
+ * The slot's power, on the Raspberry Pi 5 and the Compute Module 5 (CM5).
  *
  * Pin PWR_EN of the FPC connector switches the supply of the board plugged
  * into it.  The Pi 5 drives it from GPIO 28 of the RP1, its I/O chip, and the
- * Pi's bootloader sets the pin up as an output and switches it on.  (The CM5's
- * device tree names the pin PCIE_PWR_EN; the Pi 5's calls it PCIE_RP1_WAKE.)
+ * Pi's bootloader sets the pin up as an output and switches it on.  The CM5's
+ * device tree names the same pin PCIE_PWR_EN; what it switches there is up to
+ * the carrier board.  (The Pi 5's tree calls it PCIE_RP1_WAKE.)
  *
  * The RP1's GPIOs come in banks; bank 1 holds GPIO 28 to 33.  A bank has a
  * block that selects each pin's function (IO_BANK) and one that drives the
@@ -122,6 +123,7 @@
  * switched with one write and no read: nothing can race with it.
  */
 #define PI5_BOARD_COMPATIBLE "raspberrypi,5-model-b"
+#define CM5_BOARD_COMPATIBLE "raspberrypi,5-compute-module"
 #define RP1_GPIO_COMPATIBLE "raspberrypi,rp1-gpio"
 /* The node's "reg" entries: IO_BANK of all banks, then their SYS_RIO, then the pads */
 #define RP1_GPIO_REG_IO_BANK 0

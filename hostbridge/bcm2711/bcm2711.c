@@ -38,7 +38,7 @@
  * and "dma-ranges" the inbound one.  What the two properties are worth depends
  * on the Emu68:
  *
- *   with "guest-ranges" (DT_HasGuestRanges())  they are what Emu68 wants the
+ *   with "guest-ranges" (CDT_HasGuestRanges())  they are what Emu68 wants the
  *       bridge to do, and the buses above the bridge lead to 68k addresses:
  *       brcmstb_windows.c, shared with the BCM2712
  *   without it  they are the firmware's, and the two *_legacy() functions fill
@@ -99,12 +99,12 @@ static s32 bcm2711_inbound_legacy(struct brcm_pcie *pcie, const struct dt_pci_ra
 static BOOL bcm2711_find_ram(APTR DeviceTreeBase, APTR node, u64 window_size, struct dt_dma_window *ram)
 {
 	APTR memory = DT_OpenKey((CONST_STRPTR) "/memory");
-	const u32 address = (u32)DT_GetBaseAddressVirtual(DeviceTreeBase, memory, 0);
+	const u32 address = (u32)CDT_GetRegAddress(DeviceTreeBase, memory, 0);
 	DT_CloseKey(memory);
 
 	if (address == 0)
 		return FALSE;
-	for (u32 index = 0; DT_GetDmaWindow(DeviceTreeBase, node, index, ram); index++)
+	for (u32 index = 0; CDT_GetDMARange(DeviceTreeBase, node, index, ram); index++)
 	{
 		if (address >= ram->start && address < ram->end && ram->start + ram->offset < window_size)
 			return TRUE;
@@ -157,9 +157,9 @@ static u8 *bcm2711_outbound_legacy(APTR DeviceTreeBase, APTR node, const struct 
 		Kprintf("[pcie] %s: no emu68,pci-mmio-phys: this Emu68 does not map the PCI windows\n", DT_GetKeyName(node));
 		return NULL;
 	}
-	const u64 mmio_phys = DT_GetNumber(DT_GetPropValue(phys_prop), DT_GetPropLen(phys_prop) / sizeof(__be32));
-	u8 *mmio_virt = (u8 *)DT_GetPropertyValueULONG(DeviceTreeBase, node, "emu68,pci-mmio-virt", 0);
-	const u64 mmio_size = DT_GetPropertyValueULONG(DeviceTreeBase, node, "emu68,pci-mmio-size", SZ_64M);
+	const u64 mmio_phys = CDT_ReadCells(DT_GetPropValue(phys_prop), DT_GetPropLen(phys_prop) / sizeof(__be32));
+	u8 *mmio_virt = (u8 *)CDT_GetPropULONG(DeviceTreeBase, node, "emu68,pci-mmio-virt", 0);
+	const u64 mmio_size = CDT_GetPropULONG(DeviceTreeBase, node, "emu68,pci-mmio-size", SZ_64M);
 
 	if (range->cpu < mmio_phys || range->cpu + range->size > mmio_phys + mmio_size)
 		return NULL;
@@ -176,7 +176,7 @@ static u8 *bcm2711_outbound_legacy(APTR DeviceTreeBase, APTR node, const struct 
  */
 static u8 *bcm2711_outbound_guest(APTR DeviceTreeBase, APTR node, const struct dt_pci_range *range)
 {
-	return DT_GetBusAddressVirtual(DeviceTreeBase, node, range->bus, range->size);
+	return CDT_GetBusAddress(DeviceTreeBase, node, range->bus, range->size);
 }
 
 /**
@@ -191,7 +191,7 @@ static s32 bcm2711_describe(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR no
 {
 	pcie->hb.hb_Name = (CONST_STRPTR) "bcm2711-pcie";
 
-	pcie->reg_base = DT_GetBaseAddressVirtual(DeviceTreeBase, node, 0);
+	pcie->reg_base = CDT_GetRegAddress(DeviceTreeBase, node, 0);
 	if (pcie->reg_base == NULL)
 	{
 		Kprintf("[pcie] %s: the node has no register address\n", pcie->hb.hb_Name);
@@ -201,7 +201,7 @@ static s32 bcm2711_describe(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR no
 	pcie->ssc = DT_FindProperty(node, (CONST_STRPTR) "brcm,enable-ssc") != NULL;
 	pcie->gen = 0; /* whatever the two ends agree on */
 
-	const BOOL guest = DT_HasGuestRanges(DeviceTreeBase);
+	const BOOL guest = CDT_HasGuestRanges(DeviceTreeBase);
 	s32 ret = bcm2711_describe_inbound(pcie, DeviceTreeBase, node, guest);
 	if (ret == 0)
 		ret = brcm_pcie_describe_outbound(pcie, DeviceTreeBase, node, guest ? bcm2711_outbound_guest : bcm2711_outbound_legacy);

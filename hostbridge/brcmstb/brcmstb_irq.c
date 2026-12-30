@@ -212,7 +212,7 @@ static void brcm_find_lines(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR no
 	struct dt_interrupt interrupt;
 
 	pcie->msi_line.number = INT_LINE_NONE;
-	if (DT_ResolveInterrupt(DeviceTreeBase, node, BRCM_DT_INTERRUPT_MSI, &interrupt))
+	if (CDT_GetInterrupt(DeviceTreeBase, node, BRCM_DT_INTERRUPT_MSI, &interrupt))
 		brcm_resolve_line(pcie, DeviceTreeBase, &interrupt, &pcie->msi_line);
 
 	for (u32 pin = 1; pin <= BRCM_INTX_PINS; pin++)
@@ -221,7 +221,7 @@ static void brcm_find_lines(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR no
 
 		/* Device 0 is used for the lookup; the pins of all devices have the same lines */
 		line->number = INT_LINE_NONE;
-		if (DT_ResolvePciInterrupt(DeviceTreeBase, node, 0, pin, &interrupt))
+		if (CDT_GetPCIInterrupt(DeviceTreeBase, node, 0, pin, &interrupt))
 			brcm_resolve_line(pcie, DeviceTreeBase, &interrupt, line);
 	}
 }

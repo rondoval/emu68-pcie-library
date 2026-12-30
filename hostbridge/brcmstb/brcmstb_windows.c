@@ -111,11 +111,11 @@ static BOOL brcm_block_address(APTR DeviceTreeBase, APTR bridge, APTR block, u64
 		return FALSE;
 
 	APTR reg = DT_FindProperty(block, (CONST_STRPTR) "reg");
-	const u32 cells = DT_GetPropertyValueULONG(DeviceTreeBase, bus, "#address-cells", DT_DEFAULT_ADDRESS_CELLS);
+	const u32 cells = CDT_GetPropULONG(DeviceTreeBase, bus, "#address-cells", DT_DEFAULT_ADDRESS_CELLS);
 	if (reg == NULL || cells == 0 || DT_GetPropLen(reg) < cells * sizeof(__be32))
 		return FALSE;
 
-	*address = DT_GetNumber((const __be32 *)DT_GetPropValue(reg), cells);
+	*address = CDT_ReadCells((const __be32 *)DT_GetPropValue(reg), cells);
 	return TRUE;
 }
 
@@ -148,20 +148,19 @@ static BOOL brcm_find_message_window(APTR DeviceTreeBase, APTR bridge, APTR bloc
 /* Described in brcmstb.h */
 void brcm_pcie_describe_message_window(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node)
 {
-	const u32 phandle = DT_GetPropertyValueULONG(DeviceTreeBase, node, "msi-parent", 0);
-	APTR block = phandle != 0 ? DT_FindKeyByPHandle(phandle) : NULL;
-	if (block == NULL || block == node)
+	struct dt_reference block;
+	if (!CDT_GetReference(DeviceTreeBase, node, "msi-parent", NULL, 0, &block) || block.key == node)
 		return; /* the bridge receives the messages itself */
 
 	struct dt_pci_range window;
-	if (!brcm_find_message_window(DeviceTreeBase, node, block, &window))
+	if (!brcm_find_message_window(DeviceTreeBase, node, block.key, &window))
 	{
 		Kprintf("[pcie] %s: cannot use %s for message interrupts: dma-ranges has no usable window to it\n",
-				pcie->hb.hb_Name, DT_GetKeyName(block));
+				pcie->hb.hb_Name, DT_GetKeyName(block.key));
 		return;
 	}
 	brcm_window_set(&pcie->message, window.bus, window.cpu, window.size);
-	pcie->hb.hb_MsgBlock = block;
+	pcie->hb.hb_MsgBlock = block.key;
 	pcie->hb.hb_MsgWindow = &pcie->message;
 }
 

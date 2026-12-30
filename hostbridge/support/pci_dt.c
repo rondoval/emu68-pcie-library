@@ -26,9 +26,9 @@ BOOL dt_pci_ranges_open(APTR DeviceTreeBase, APTR node, const char *propname, st
 
 	it->next = DT_GetPropValue(prop);
 	it->cells_left = DT_GetPropLen(prop) / sizeof(__be32);
-	it->pci_addr_cells = DT_GetPropertyValueULONG(DeviceTreeBase, node, "#address-cells", 0);
-	it->cpu_addr_cells = DT_GetPropertyValueULONG(DeviceTreeBase, DT_GetParent(node), "#address-cells", 2);
-	it->size_cells = DT_GetPropertyValueULONG(DeviceTreeBase, node, "#size-cells", 1);
+	it->pci_addr_cells = CDT_GetPropULONG(DeviceTreeBase, node, "#address-cells", 0);
+	it->cpu_addr_cells = CDT_GetPropULONG(DeviceTreeBase, DT_GetParent(node), "#address-cells", 2);
+	it->size_cells = CDT_GetPropULONG(DeviceTreeBase, node, "#size-cells", 1);
 	it->record_cells = it->pci_addr_cells + it->cpu_addr_cells + it->size_cells;
 
 	/* A PCI node states its address length; the generic default would be wrong */
@@ -42,9 +42,9 @@ BOOL dt_pci_ranges_next(struct dt_pci_ranges *it, struct dt_pci_range *r)
 
 	const __be32 *rec = it->next;
 	r->attr = be32(rec[0]);
-	r->bus = DT_GetNumber(rec + DT_PCI_ATTR_CELLS, it->pci_addr_cells - DT_PCI_ATTR_CELLS);
-	r->cpu = DT_GetNumber(rec + it->pci_addr_cells, it->cpu_addr_cells);
-	r->size = DT_GetNumber(rec + it->pci_addr_cells + it->cpu_addr_cells, it->size_cells);
+	r->bus = CDT_ReadCells(rec + DT_PCI_ATTR_CELLS, it->pci_addr_cells - DT_PCI_ATTR_CELLS);
+	r->cpu = CDT_ReadCells(rec + it->pci_addr_cells, it->cpu_addr_cells);
+	r->size = CDT_ReadCells(rec + it->pci_addr_cells + it->cpu_addr_cells, it->size_cells);
 
 	it->next += it->record_cells;
 	it->cells_left -= it->record_cells;

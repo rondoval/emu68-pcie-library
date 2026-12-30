@@ -79,7 +79,7 @@ static BOOL bcm2712_find_ram(APTR DeviceTreeBase, APTR node, u64 window_size, st
 	struct DTDMARange range;
 	for (u32 index = 0; address != 0 && DT_GetDMARange(node, index, &range) == DTERR_OK; index++)
 	{
-		const u64 offset = ((u64)range.offsetHigh << 32) | range.offsetLow;
+		const u64 offset = DTDMA_OFFSET(&range);
 
 		if (address >= range.start && address < range.end && range.start + offset < window_size)
 		{
@@ -147,38 +147,31 @@ static s32 bcm2712_describe_windows(struct brcm_pcie *pcie, APTR DeviceTreeBase,
  */
 static void bcm2712_describe_resets(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node)
 {
-	APTR resets = DT_FindProperty(node, (CONST_STRPTR) "resets");
 	APTR names = DT_FindProperty(node, (CONST_STRPTR) "reset-names");
-	if (resets == NULL || names == NULL)
+	if (names == NULL)
 		return;
 
-	const __be32 *cell = DT_GetPropValue(resets);
-	u32 cells_left = DT_GetPropLen(resets) / sizeof(__be32);
 	const char *name = DT_GetPropValue(names);
 	const char *names_end = name + DT_GetPropLen(names);
+	struct DTReference reset;
 
-	for (; cells_left > 0 && name < names_end; name += strlen(name) + 1)
+	for (u32 index = 0; name < names_end; index++, name += strlen(name) + 1)
 	{
-		APTR controller = DT_FindKeyByPHandle(be32(cell[0]));
-		u32 args = DT_GetPropertyValueULONG(DeviceTreeBase, controller, "#reset-cells", 0);
-		if (controller == NULL || cells_left < 1 + args)
-			break;
+		if (DT_GetReference(node, (CONST_STRPTR) "resets", (CONST_STRPTR) "#reset-cells", index, &reset) != DTERR_OK)
+			continue;
 
 		if (strcmp(name, "rescal") == 0)
-			pcie->soc.rescal = bcm2712_registers(DeviceTreeBase, controller);
-		else if (strcmp(name, "bridge") == 0 && args == 1)
+			pcie->soc.rescal = bcm2712_registers(DeviceTreeBase, reset.key);
+		else if (strcmp(name, "bridge") == 0 && reset.cells == 1)
 		{
-			u32 line = be32(cell[1]);
-			u8 *banks = bcm2712_registers(DeviceTreeBase, controller);
+			const u32 line = reset.args[0];
+			u8 *banks = bcm2712_registers(DeviceTreeBase, reset.key);
 			if (banks != NULL)
 			{
 				pcie->soc.bridge_reset = banks + SW_INIT_BANK(line) * SW_INIT_BANK_SIZE;
 				pcie->soc.bridge_reset_bit = SW_INIT_BIT(line);
 			}
 		}
-
-		cell += 1 + args;
-		cells_left -= 1 + args;
 	}
 }
 
@@ -186,20 +179,22 @@ static void bcm2712_describe_resets(struct brcm_pcie *pcie, APTR DeviceTreeBase,
  * bcm2712_find_slot_power() - Find what switches the slot's power.
  * @DeviceTreeBase: devicetree.resource.
  *
- * Only on the Raspberry Pi 5 board, only if nothing else has the pin, and only
- * if the pin is what the Pi's bootloader makes of it there: a plain GPIO that
- * drives the supply on.  Anything else is left alone.
+ * Only on a Raspberry Pi 5 or a Compute Module 5 (not tested there), only if
+ * nothing else has the pin, and only if the pin is what the Pi's bootloader
+ * makes of it on a Pi 5: a plain GPIO that drives the supply on.  Anything else
+ * is left alone.
  *
  * Return: the register block that drives the pins of its bank, or NULL.
  */
 static u8 *bcm2712_find_slot_power(APTR DeviceTreeBase)
 {
 	APTR root = DT_OpenKey((CONST_STRPTR) "/");
-	const BOOL is_pi5 = DT_IsKeyCompatible(root, (CONST_STRPTR)PI5_BOARD_COMPATIBLE) != 0;
+	const BOOL known_board = DT_IsCompatible(root, (CONST_STRPTR)PI5_BOARD_COMPATIBLE) ||
+							 DT_IsCompatible(root, (CONST_STRPTR)CM5_BOARD_COMPATIBLE);
 	DT_CloseKey(root);
 
-	APTR gpio = is_pi5 ? DT_FindKeyByCompatible(NULL, (CONST_STRPTR)RP1_GPIO_COMPATIBLE) : NULL;
-	if (gpio == NULL || !DT_IsPinFree(DeviceTreeBase, gpio, PI5_SLOT_PWR_EN_GPIO))
+	APTR gpio = known_board ? DT_FindKeyByCompatible(NULL, (CONST_STRPTR)RP1_GPIO_COMPATIBLE) : NULL;
+	if (gpio == NULL || !DT_IsPinFree(gpio, PI5_SLOT_PWR_EN_GPIO))
 		return NULL;
 
 	APTR io = NULL;
@@ -255,10 +250,10 @@ static s32 bcm2712_describe(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR no
 	if (ret < 0)
 		return ret;
 
-	pcie->gen = DT_GetPropertyValueULONG(DeviceTreeBase, node, "max-link-speed", 0);
+	pcie->gen = DT_GetPropULONG(node, (CONST_STRPTR) "max-link-speed", 0);
 	if (pcie->gen > PCIE_GEN_MAX)
 		pcie->gen = 0;
-	pcie->soc.num_lanes = DT_GetPropertyValueULONG(DeviceTreeBase, node, "num-lanes", 0);
+	pcie->soc.num_lanes = DT_GetPropULONG(node, (CONST_STRPTR) "num-lanes", 0);
 	pcie->soc.slot_power = bcm2712_find_slot_power(DeviceTreeBase);
 
 	APTR qos = DT_FindProperty(node, (CONST_STRPTR) "brcm,fifo-qos-map");

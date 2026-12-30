@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * cm5.dts - the Pi 5 with "guest-ranges" under the name of a Compute Module 5. The PCIe port and the pin that switches
+ * the slot's power are the same on both.
+ */
+/include/ "pi5-guest.dts"
+
+/ {
+	compatible = "raspberrypi,5-compute-module", "brcm,bcm2712";
+};

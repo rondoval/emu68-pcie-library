@@ -438,7 +438,7 @@ struct brcm_pcie *brcm_pcie_attach(struct ExecBase *SysBase, APTR node)
 		return NULL;
 
 	struct clock clock;
-	if (!DT_GetClock(DeviceTreeBase, &clock))
+	if (!CDT_GetClock(DeviceTreeBase, &clock))
 	{
 		Kprintf("[pcie] %s: no clock in the device tree to wait with\n", DT_GetKeyName(node));
 		return NULL;

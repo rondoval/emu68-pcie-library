@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * pi5-other-board.dts - no board: the Pi 5 with "guest-ranges", but another board, whose slot nobody described.
+ * pi5-other-board.dts - no board: the Pi 5 with "guest-ranges", but the name of a Pi 500, which switches its slot's
+ * power with another pin.
  */
 /include/ "pi5-guest.dts"
 
 / {
-	compatible = "raspberrypi,5-compute-module", "brcm,bcm2712";
+	compatible = "raspberrypi,500", "brcm,bcm2712";
 };

@@ -92,10 +92,16 @@ def test_the_pi5_s_port_is_described_from_the_tree(bridge2712):
     assert [int(details[name]) for name in ("slot_power", "lanes", "generation")] == [0xF30E4000, 1, 2]
 
 
+def test_the_cm5_s_slot_power_is_found_too(bridge2712):
+    step, details = bridge2712("cm5", SLOT_ON)
+    assert (step["found"], int(details["slot_power"])) == ("yes", 0xF30E4000)
+
+
 @pytest.mark.parametrize("tree, registers", [
     ("pi5-guest", SLOT_ON | {CTRL: 1}),         # not a plain GPIO
     ("pi5-guest", SLOT_ON | {DRIVES: 0}),       # an input
     ("pi5-guest", SLOT_ON | {HIGH: 0}),         # the supply is off
+    ("cm5", SLOT_ON | {DRIVES: 0}),             # a carrier board that uses the pin for something else
     ("pi5-pin-taken", SLOT_ON),
     ("pi5-other-board", SLOT_ON),
     ("pi5-no-gpio", SLOT_ON),

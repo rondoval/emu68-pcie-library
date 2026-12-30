@@ -174,8 +174,9 @@ struct dt_dma_window; /* devtree.h */
  * @window_size:    The size of the inbound window, which starts at CPU address 0
  * @ram:            Receives the 68k addresses of the RAM, and the offset to its CPU addresses
  *
- * The bus can have several ranges of 68k addresses.  The one with the first
- * byte of /memory is the RAM.
+ * The bus can have several ranges of 68k addresses, and more than one with the
+ * first byte of /memory: the RAM's is the one that begins in the window.  So
+ * CDT_FindDMARange(), which returns the first match, does not do here.
  *
  * Return: TRUE; FALSE if no range has the RAM at CPU addresses that begin in the window.
  */
@@ -225,7 +226,7 @@ s32 brcm_pcie_set_inbound(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node
 /**
  * brcm_pcie_describe_message_window() - find the interrupt controller that can receive the bridge's messages
  * @pcie:           The bridge; its hb.hb_MsgBlock and hb.hb_MsgWindow are set if there is one
- * @DeviceTreeBase: devicetree.resource, version 2 or later
+ * @DeviceTreeBase: devicetree.resource
  * @node:           The bridge's node
  *
  * The "msi-parent" property of @node refers to the node of what receives the

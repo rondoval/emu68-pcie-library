@@ -417,14 +417,8 @@ static const char hostbridge_suffix[] = ".hostbridge";
  */
 static struct PCIHostBridge *pcie_attach_node(struct ExecBase *SysBase, APTR DeviceTreeBase, APTR node, struct Library **hostp)
 {
-    APTR prop = DT_FindProperty(node, (CONST_STRPTR) "compatible");
-    if (prop == NULL)
-        return NULL;
-
-    /* The property is a run of NUL-terminated strings */
-    const char *compatible = DT_GetPropValue(prop);
-    const char *end = compatible + DT_GetPropLen(prop);
-    for (; compatible < end && *compatible != '\0'; compatible += strlen(compatible) + 1)
+    const char *compatible;
+    for (u32 index = 0; (compatible = (const char *)CDT_GetCompatible(DeviceTreeBase, node, index)) != NULL; index++)
     {
         const char *device = compatible;
         for (const char *c = compatible; *c != '\0'; c++)
@@ -482,7 +476,7 @@ static void pcie_attach_tree(struct PCIELibBase *base, APTR DeviceTreeBase, APTR
         APTR type = DT_FindProperty(child, (CONST_STRPTR) "device_type");
         if (type != NULL && strcmp(DT_GetPropValue(type), "pci") == 0)
         {
-            if (!DT_IsAvailable(DeviceTreeBase, child))
+            if (!CDT_IsAvailable(DeviceTreeBase, child))
                 continue;
 
             struct Library *host;
@@ -518,7 +512,7 @@ static s32 pcie_hw_init(struct PCIELibBase *base)
         return -1;
     }
 
-    if (!DT_GetClock(DeviceTreeBase, &base->clock))
+    if (!CDT_GetClock(DeviceTreeBase, &base->clock))
     {
         Kprintf("[pcie] %s: no clock in the device tree\n", __func__);
         return -1;
