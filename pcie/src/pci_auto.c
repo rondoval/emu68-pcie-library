@@ -233,17 +233,16 @@ static void pciauto_setup_device(struct pci_device *dev,
 
 			if (found_mem64)
 			{
-				bar += 4;
 #ifdef CONFIG_SYS_PCI_64BIT
-				pci_write_config32(dev, bar,
+				pci_write_config32(dev, bar + 4,
 								   (ULONG)(bar_value >> 32));
 #else
 				/*
-				 * If we are a 64-bit decoder then increment to
-				 * the upper 32 bits of the bar and force it to
-				 * locate in the lower 4GB of memory.
+				 * If we are a 64-bit decoder then force the upper
+				 * 32 bits of the bar to locate it in the lower 4GB
+				 * of memory.
 				 */
-				pci_write_config32(dev, bar, 0x00000000);
+				pci_write_config32(dev, bar + 4, 0x00000000);
 #endif
 			}
 
@@ -268,14 +267,26 @@ static void pciauto_setup_device(struct pci_device *dev,
 															(size_t)(bar_size ? bar_size : 1),
 															PCI_REGION_TYPE, PCI_REGION_MEM);
 			}
+
+			/*
+			 * Only a BAR with an address needs its space decoded.  One
+			 * without still holds the ones it was sized with, and the
+			 * device would answer there.
+			 */
+			cmdstat |= (bar_response & PCI_BASE_ADDRESS_SPACE) ? PCI_COMMAND_IO : PCI_COMMAND_MEMORY;
 		}
 
-		cmdstat |= (bar_response & PCI_BASE_ADDRESS_SPACE) ? PCI_COMMAND_IO : PCI_COMMAND_MEMORY;
+		/* The next register is this BAR's upper half, whether it got an address or not */
+		if (found_mem64)
+			bar += 4;
 
 		bar_nr++;
 	}
 
-	/* Configure the expansion ROM address */
+	/*
+	 * Configure the expansion ROM address.  The ROM's own enable bit stays
+	 * off, so it needs no memory decoding.
+	 */
 	if (header_type == PCI_HEADER_TYPE_NORMAL ||
 		header_type == PCI_HEADER_TYPE_BRIDGE)
 	{
@@ -291,7 +302,6 @@ static void pciauto_setup_device(struct pci_device *dev,
 			{
 				pci_write_config32(dev, rom_addr, (u32)bar_value);
 			}
-			cmdstat |= PCI_COMMAND_MEMORY;
 			KprintfT("\n");
 		}
 	}

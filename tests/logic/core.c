@@ -3,7 +3,8 @@
  * core.c - the logic tier's program for pcie.library itself (tests/README.md):
  * which nodes of a device tree it offers to a host bridge module, and what it
  * makes of a bridge's windows. The bridge is a struct PCIHostBridge the steps
- * fill; no configuration space is read, so there is one made-up device.
+ * fill. Behind it is one made-up device, whose configuration space has base
+ * address registers and nothing else.
  *
  *     LogicCore <step>...
  *
@@ -19,6 +20,16 @@
  *     tags                   GetBoardAttrsA() of the device
  *     unknown-tag            the same for a tag that does not exist, asked as PRM_DMAOffset is
  *     translate=<address>    pci_logic_to_physic_addr(), and pci_physic_to_logic_addr() of its answer
+ *
+ * What the device gets (pci_auto.c):
+ *
+ *     bar=<index>,<low>,<high>
+ *                            the device has this base address register: what it reads after all
+ *                            ones were written to it, and the same of the upper half of a 64-bit
+ *                            one (else 0). Index 6 is the expansion ROM's
+ *     configure              pciauto_config_device(), after build: the command register, each
+ *                            base address register (register.N) and the BARs that got an address
+ *                            (bar.N)
  *
  * Where the message interrupts come from (pci_msg.c). The calls a step makes into the host bridge
  * module and into interrupt.library are printed as call.N:
@@ -68,6 +79,7 @@ enum CoreLvo : LONG
     LVO_RELEASE_SEMAPHORE = -570,
     LVO_OBTAIN_SEMAPHORE_SHARED = -678,
     LVO_HB_ATTACH = -30,
+    LVO_HB_MAP_CONFIG = -42,
     LVO_HB_ADD_INT_SERVER = -54,
     LVO_HB_REM_INT_SERVER = -60,
     LVO_HB_SET_INT_MASK = -66,
@@ -100,6 +112,11 @@ enum CoreLvo : LONG
 #define INBOUND_NUMBERS 5u       /* inbound= */
 #define TAG_UNKNOWN 0x6EDA01FF   /* beside PRM_DMAOffset, and nobody's */
 #define TEST_VENDOR 0x1234u
+#define CONFIG_LONGWORDS 1024u   /* one function's configuration space */
+#define BARS 6u                  /* of a device that is no bridge */
+#define BAR_ROM BARS             /* bar='s index of the expansion ROM */
+#define BAR_NUMBERS 3u           /* bar= */
+#define BAR_TYPE_BITS 0xFu       /* the bits of a base address register that writes do not change */
 #define UNTOUCHED 0x5A5A5A5Au    /* what a variable holds before a question */
 
 /* The library and the one device. */
@@ -129,6 +146,11 @@ static ULONG blockLines;        /* 0: no controller for the node */
 static ULONG blockUsed;         /* bit n: line n is set aside */
 static ULONG blockAddress[2];   /* high, low */
 static APTR blockKey;           /* the node the last request named */
+
+/* The device's configuration space, little-endian, and what bar= gave it. */
+static ULONG configSpace[CONFIG_LONGWORDS];
+static ULONG barResponse[BARS + 1]; /* the register after all ones were written; 0: there is none */
+static ULONG barFixed[BARS + 1];    /* the bits of it that writes do not change */
 
 /* What a step called, in order. */
 static char calls[CALLS_MAX][LOGIC_VALUE_TEXT];
@@ -197,6 +219,42 @@ static struct PCIHostBridge *stub_attach(APTR node asm("a0"))
     if (offerCount < OFFERS_MAX)
         snprintf(offers[offerCount++], LOGIC_VALUE_TEXT, "%s %s", (const char *)DT_GetKeyName(node), openedModule);
     return NULL;
+}
+
+/**
+ * bar_register() - Find a base address register in the configuration space.
+ * @index: its number, or BAR_ROM.
+ *
+ * Return: the register.
+ */
+static ULONG *bar_register(ULONG index)
+{
+    return &configSpace[(index == BAR_ROM ? PCI_ROM_ADDRESS : PCI_BASE_ADDRESS_0 + index * sizeof(ULONG)) / sizeof(ULONG)];
+}
+
+/**
+ * stub_map_config() - HBMapConfig(): the one device's configuration space.
+ * @bridge: the bridge.
+ * @bus: the bus number.
+ * @devfn: the device and function.
+ *
+ * The library asks before each access, so this is where the registers drop the bits of the last
+ * write that they do not have.
+ *
+ * Return: the configuration space.
+ */
+static APTR stub_map_config(struct PCIHostBridge *bridge asm("a0"), ULONG bus asm("d0"), ULONG devfn asm("d1"))
+{
+    (void)bridge;
+    (void)bus;
+    (void)devfn;
+    for (ULONG i = 0; i <= BAR_ROM; i++)
+    {
+        ULONG *bar = bar_register(i);
+
+        *bar = le32(barResponse[i] & (le32(*bar) | barFixed[i]));
+    }
+    return configSpace;
 }
 
 /**
@@ -427,6 +485,7 @@ static struct Core *core_create(void)
 {
     static const struct FakeFunction moduleFunctions[] = {
         {LVO_HB_ATTACH, (APTR)stub_attach},
+        {LVO_HB_MAP_CONFIG, (APTR)stub_map_config},
         {LVO_HB_ADD_INT_SERVER, (APTR)stub_hb_add},
         {LVO_HB_REM_INT_SERVER, (APTR)stub_hb_rem},
         {LVO_HB_SET_INT_MASK, (APTR)stub_hb_mask},
@@ -468,6 +527,8 @@ static struct Core *core_create(void)
     core.ctrl.hb = &core.hb;
     core.bus.controller = &core.ctrl;
     core.device.bus = &core.bus;
+    core.device.header_type = PCI_HEADER_TYPE_NORMAL;
+    core.device.bars_num = BARS;
     core.board.reserved = &core.device;
     core.board.vendor = TEST_VENDOR;
     return &core;
@@ -715,6 +776,65 @@ static BOOL step_translate(void *context, const char *prefix, const char *operan
     logic_key(key, prefix, ".back");
     kv_hex(key, (ULONG)LibPhysicToLogic(bus, &core->board, &core->base));
     return TRUE;
+}
+
+/**
+ * step_bar() - Give the device a base address register.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: its number, and what its two halves read after all ones were written.
+ *
+ * Return: FALSE for other operands, or a number there is not.
+ */
+static BOOL step_bar(void *context, const char *prefix, const char *operands)
+{
+    ULONG numbers[BAR_NUMBERS];
+
+    (void)context;
+    (void)prefix;
+    if (!logic_numbers(operands, numbers, BAR_NUMBERS) || numbers[0] > BAR_ROM)
+        return FALSE;
+    barResponse[numbers[0]] = numbers[1];
+    barFixed[numbers[0]] = numbers[0] == BAR_ROM ? 0 : BAR_TYPE_BITS;
+    if (numbers[2] != 0)
+    {
+        if (numbers[0] + 1 >= BARS)
+            return FALSE;
+        barResponse[numbers[0] + 1] = numbers[2];
+    }
+    return TRUE;
+}
+
+/**
+ * step_configure() - Configure the device, and print what it got.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: none.
+ *
+ * Return: FALSE for operands.
+ */
+static BOOL step_configure(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    char key[LOGIC_KEY_TEXT];
+    u16 command;
+
+    logic_print_flag(prefix, ".configured", pciauto_config_device(&core->device) >= 0);
+    pci_read_config16(&core->device, PCI_COMMAND, &command);
+    logic_key(key, prefix, ".command");
+    kv_hex(key, command);
+    for (ULONG i = 0; i < BARS; i++)
+    {
+        const struct pci_bar_info *bar = &core->device.bars[i];
+
+        logic_key(key, prefix, ".register.%lu", (unsigned long)i);
+        kv_hex(key, le32(*bar_register(i)));
+        if (!bar->present)
+            continue;
+        logic_key(key, prefix, ".bar.%lu", (unsigned long)i);
+        kv_hex(key, (ULONG)bar->virt_addr);
+    }
+    return operands == NULL;
 }
 
 /**
@@ -1032,6 +1152,7 @@ static const struct LogicStep steps[] = {
     {"inbound", step_inbound},     {"ram", step_ram},       {"build", step_build},
     {"tags", step_tags},           {"unknown-tag", step_unknown_tag},
     {"translate", step_translate}, {"pool", step_pool},
+    {"bar", step_bar},             {"configure", step_configure},
     {"slots", step_slots},         {"receiver", step_receiver}, {"window", step_window},
     {"intlib", step_intlib},
     {"choose", step_choose},       {"unchoose", step_unchoose},

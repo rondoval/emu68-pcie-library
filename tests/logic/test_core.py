@@ -142,6 +142,60 @@ def test_an_outbound_window_beyond_32_bits_is_left_out(core):
     assert (step["built"], step["regions"]) == ("yes", "1")
 
 
+# What a device behind the 64 MiB window of OUTBOUND gets (pci_auto.c). A register reads its size as the bits that
+# stay 0 after all ones were written, with its type in the low four.
+MEMORY, MASTER = 2, 4                               # the command register's bits
+REGISTERS = "bar=0,0xffffc004,0xffffffff"           # 64-bit, 16 KiB: fits
+REGISTERS_AT_2 = "bar=2,0xffffc000,0"               # 32-bit, 16 KiB: fits
+TOO_LARGE = "bar=0,0xf0000004,0xffffffff"           # 64-bit, 256 MiB
+HUGE = "bar=0,0x00000004,0xfffffffc"                # 64-bit, 16 GiB: its upper half reads like a 64-bit BAR's lower one
+PORTS = "bar=4,0xffffff01,0"                        # 256 bytes of I/O space, for which there is no window
+ROM = "bar=6,0xfffe0000,0"                          # 128 KiB
+WINDOW_START = 0xFA000000
+
+
+def configured(core, *bars: str) -> dict[str, str]:
+    """What the device with these base address registers has after its configuration."""
+    step = core(OUTBOUND, IDENTITY, "build", *bars, "configure")[-1]
+    assert step["configured"] == "yes"
+    return step
+
+
+def assigned(step: dict[str, str]) -> dict[int, int]:
+    """The 68k address of each BAR that got one."""
+    return {int(key[len("bar."):]): int(value, 16) for key, value in step.items() if key.startswith("bar.")}
+
+
+def test_bars_that_fit_get_an_address_and_are_decoded(core):
+    step = configured(core, REGISTERS, REGISTERS_AT_2)
+    assert assigned(step) == {0: WINDOW_START, 2: WINDOW_START + 0x4000}
+    assert numbers(step, "register.0", "register.1", "register.2") == (0xC0000004, 0, 0xC0004000)
+    assert numbers(step, "command") == (MEMORY | MASTER,)
+
+
+@pytest.mark.parametrize("bars", [(TOO_LARGE,), (HUGE,), (TOO_LARGE, ROM)], ids=["256 MiB", "16 GiB", "with a ROM"])
+def test_memory_is_not_decoded_when_no_memory_bar_has_an_address(core, bars):
+    """Such a BAR still holds the ones it was sized with, which is an address like any other. The ROM has an enable
+    bit of its own, which stays off."""
+    step = configured(core, *bars)
+    assert assigned(step) == {}
+    assert numbers(step, "command") == (MASTER,)
+
+
+@pytest.mark.parametrize("first", [TOO_LARGE, HUGE], ids=["256 MiB", "16 GiB"])
+def test_a_bar_without_an_address_does_not_disturb_the_next(core, first):
+    """The upper half of the 64-bit BAR is no BAR of its own."""
+    step = configured(core, first, REGISTERS_AT_2)
+    assert assigned(step) == {2: WINDOW_START}
+    assert numbers(step, "register.2", "command") == (0xC0000000, MEMORY | MASTER)
+
+
+def test_io_space_is_not_decoded_without_a_window_for_it(core):
+    step = configured(core, REGISTERS, PORTS)
+    assert assigned(step) == {0: WINDOW_START}
+    assert numbers(step, "command") == (MEMORY | MASTER,)
+
+
 # What receives the message interrupts (pci_msg.c). The module of the Pi 5's connector reports MIP1 when the bridge
 # has a window to it; that of the CM4 reports nothing. How it finds MIP1 is test_bridge.py's.
 MIP1 = "msi-controller@1000131000"

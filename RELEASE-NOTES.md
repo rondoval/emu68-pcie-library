@@ -60,6 +60,8 @@ On all machines:
 - **The library starts about 0.2 s sooner on a Pi 5.**
 - **Closing the library for the last time frees all its memory.** A little was lost each time,
   for example each time `lspci` ran with no driver loaded.
+- **A card with a memory area too large for the Pi's PCIe window no longer loses its other areas.**
+  An area of 4 GiB or more, as large graphics cards have, could take the place of the card's next one.
 - **Without `gic400.library` the bus still comes up on a Pi 4 or CM4,** with no interrupts for
   its devices; the library used to refuse to open. `nvme.device` 1.11 works that way, slowly.
 - **Two devices behind a PCIe switch can share an interrupt pin** (INTx) on an Emu68 that carries
