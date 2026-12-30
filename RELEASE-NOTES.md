@@ -106,6 +106,9 @@ On all machines:
   one that sets a flag in the new field `hb_Flags` that it does not know. See the developer guide, §16.
 - **`hb_FirstBus` is the number of the bridge's root bus,** and `HBMapConfig()` gets the bridge's own
   bus numbers. Nothing changes for a bridge whose root bus is 0, as on every Pi.
+- **The library works with 64-bit PCI addresses inside.** A host-bridge module may report a window
+  above 4 GiB. BARs are still placed below, so nothing changes on a Pi. `pci_logic_to_physic_addr()`
+  returns NULL for an address above 4 GiB, in a BAR as in RAM.
 - **`PRM_PCIToHostOffset` has openpci's meaning now:** what to add to a PCI address in the memory
   window to get its 68k address, `0x3a000000` on a CM4. It was always 0, which was wrong for that
   use. A program that took it for the offset of DMA addresses has to use `PRM_DMAOffset`; none of

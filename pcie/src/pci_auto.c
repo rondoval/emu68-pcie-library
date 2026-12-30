@@ -111,6 +111,14 @@ void pciauto_config_init(struct pci_controller *ctrl)
 
 	for (u32 i = 0; i < ctrl->region_count; i++)
 	{
+		/*
+		 * BARs are placed below 4 GiB only: not every BAR takes a longer
+		 * address, and openpci's calls and tags have no room for one.  A
+		 * window above is there to look up addresses already assigned.
+		 */
+		if (u64_hi32((u64)ctrl->regions[i].bus_start + ctrl->regions[i].size - 1) != 0)
+			continue;
+
 		switch (ctrl->regions[i].flags)
 		{
 		case PCI_REGION_IO:
@@ -189,7 +197,7 @@ static void pciauto_setup_device(struct pci_device *dev,
 
 			bar_res = io;
 
-			KprintfT("[pcie] %s: BAR %ld, I/O, size=0x%lx, ", __func__, bar_nr, bar_size);
+			KprintfT("[pcie] %s: BAR %ld, I/O, size=0x%lx, ", __func__, bar_nr, (ULONG)bar_size);
 		}
 		else
 		{
@@ -201,7 +209,10 @@ static void pciauto_setup_device(struct pci_device *dev,
 
 				u64 bar64 = ((u64)bar_response_upper << 32) | bar_response;
 
-				bar_size = (pci_size_t)(~(bar64 & (u64)PCI_BASE_ADDRESS_MEM_MASK) + 1u);
+				/* The mask has 32 bits: widened, it would clear the upper half */
+				const u64 flag_bits = ~PCI_BASE_ADDRESS_MEM_MASK;
+
+				bar_size = (pci_size_t)(~(bar64 & ~flag_bits) + 1u);
 				full_bar_response = (pci_size_t)bar64;
 				found_mem64 = TRUE;
 			}
@@ -297,7 +308,7 @@ static void pciauto_setup_device(struct pci_device *dev,
 		if (bar_response)
 		{
 			bar_size = -(bar_response & ~1U);
-			KprintfT("[pcie] %s: ROM, size=%#x, ", __func__, bar_size);
+			KprintfT("[pcie] %s: ROM, size=0x%lx, ", __func__, (ULONG)bar_size);
 			if (pciauto_region_allocate(mem, bar_size, &bar_value,
 										FALSE) == 0)
 			{

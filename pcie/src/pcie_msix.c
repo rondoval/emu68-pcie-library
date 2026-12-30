@@ -164,7 +164,7 @@ void pci_msix_init(struct pci_device *dev)
 				__func__, (ULONG)dev->vendor, (ULONG)dev->device, (LONG)bir);
 		return;
 	}
-	if (offset + (u32)dev->msix.table_size * PCI_MSIX_ENTRY_SIZE > (u32)dev->bars[bir].size)
+	if (offset + (u32)dev->msix.table_size * PCI_MSIX_ENTRY_SIZE > dev->bars[bir].size)
 	{
 		Kprintf("[pcie] %s: device %04lx:%04lx MSI-X table overruns BAR %ld\n",
 				__func__, (ULONG)dev->vendor, (ULONG)dev->device, (LONG)bir);

@@ -220,8 +220,8 @@ The full set of tags:
 | `PRM_ROM_Address` | R | 68K address of mapped ROM BAR, or 0 |
 | `PRM_ROM_Size` | R | ROM BAR sizing response |
 | `PRM_ConfigArea` | R | Base of config space window |
-| `PRM_PCIMemWindowLow` | R | PCI bus address of low end of memory window |
-| `PRM_PCIMemWindowHigh` | R | PCI bus address of high end of memory window |
+| `PRM_PCIMemWindowLow` | R | PCI bus address of low end of memory window; 0 if the bridge has none below 4 GiB |
+| `PRM_PCIMemWindowHigh` | R | PCI bus address of high end of memory window; 0 if the bridge has none below 4 GiB |
 | `PRM_LegacyIOSpace` | R | Always NULL (0) on the Pis — IO space is not mapped |
 | `PRM_PCIToHostOffset` | R | What to add to a PCI address in the memory window (`PRM_PCIMemWindowLow` to `High`, where the BARs are) to get its 68K address; 0 without such a window. Not for DMA |
 | `PRM_DMAOffset` | R | **[pcie extension]** What to add to the 68K address of a byte of RAM to get the address the device uses for it. **64 bits:** `ti_Data` points to 8 bytes (see §10). In `<libraries/pcie.h>` |
@@ -633,8 +633,8 @@ Both functions:
 2. Check whether the address falls within a block of Fast RAM the device reaches, and apply
    the DMA offset.
 3. Return **NULL** if `dev` is NULL or the address does not fall within any known range.  That
-   includes RAM whose bus address needs more than 32 bits, as the calls return a pointer: use
-   `PRM_DMAOffset` in new drivers.
+   includes RAM and BARs whose PCI address needs more than 32 bits, as the calls return a pointer:
+   use `PRM_DMAOffset` for DMA in new drivers.
 
 ---
 
@@ -844,8 +844,9 @@ layer rather than a blanket guarantee for every legacy PCI driver.
   needs a host-bridge module of its own (§16).
 - **One bridge in use.**  The library keeps a list of bridges and numbers their buses one
   after the other, but no machine so far has two that a module takes.
-- **32-bit BARs.**  A BAR above 4 GiB on the bus is refused.  DMA addresses may have 64 bits
-  (`PRM_DMAOffset`), but the address translation calls of §11 have 32.
+- **BARs are placed below 4 GiB.**  The library works with 64-bit PCI addresses, but puts no BAR
+  above 4 GiB on the bus.  DMA addresses may have 64 bits (`PRM_DMAOffset`), but the address
+  translation calls of §11 have 32.
 - **DMA reaches the first 2 GiB of RAM at most,** which is all the RAM the 68K has.  Ask for
   `PRM_DMAWindow`.
 - **Fixed bus topology on Raspberry Pi 4.**  One root port, one PCIe-to-PCIe bridge,

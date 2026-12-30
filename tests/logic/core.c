@@ -17,6 +17,8 @@
  *     outbound=<bus>,<68k>,<size>
  *                            the bridge's memory window (its CPU address is OUTBOUND_CPU)
  *     outbound-flags=<flags> its pw_Flags. After outbound=
+ *     outbound-high=<bus high>
+ *                            the upper half of its PCI address. After outbound=
  *     inbound=<bus high>,<bus low>,<68k>,<size high>,<size low>
  *                            an inbound window (its CPU address is the 68k's plus INBOUND_CPU_HIGH)
  *     ram=<start>,<end>      one more block of Fast RAM in Exec's list
@@ -41,6 +43,10 @@
  *     configure              pciauto_config_device(), after build: the command register, each
  *                            base address register (register.N) and the BARs that got an address
  *                            (bar.N)
+ *
+ *     kept=<index>,<bus high>,<bus low>,<size>
+ *                            the device has a BAR at that PCI address, which nobody here placed
+ *                            there; prints its 68k address. After build
  *
  * Where the message interrupts come from (pci_msg.c). The calls a step makes into the host bridge
  * module and into interrupt.library are printed as call.N:
@@ -75,6 +81,7 @@
 
 #include <exec/execbase.h>
 #include <pci_auto.h>
+#include <pci_bar.h>
 #include <pci_msg.h>
 
 #include <emu68test/kv.h>
@@ -129,6 +136,7 @@ enum CoreLvo : LONG
 #define BARS 6u                  /* of a device that is no bridge */
 #define BAR_ROM BARS             /* bar='s index of the expansion ROM */
 #define BAR_NUMBERS 3u           /* bar= */
+#define KEPT_NUMBERS 4u          /* kept= */
 #define BAR_TYPE_BITS 0xFu       /* the bits of a base address register that writes do not change */
 #define MODULE_NUMBERS 2u        /* module= */
 #define MODULE_BYTES 64u         /* room for a structure longer than today's */
@@ -702,6 +710,22 @@ static BOOL step_outbound_flags(void *context, const char *prefix, const char *o
 }
 
 /**
+ * step_outbound_high() - Put the bridge's window above 4 GiB on the PCI bus.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: the upper half of its PCI address.
+ *
+ * Return: FALSE for other operands.
+ */
+static BOOL step_outbound_high(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+
+    (void)prefix;
+    return logic_numbers(operands, &core->outbound.pw_BusAddr[0], 1);
+}
+
+/**
  * step_inbound() - Give the bridge one more inbound window.
  * @context: the state.
  * @prefix: the step's prefix.
@@ -972,6 +996,33 @@ static BOOL step_bar(void *context, const char *prefix, const char *operands)
             return FALSE;
         barResponse[numbers[0] + 1] = numbers[2];
     }
+    return TRUE;
+}
+
+/**
+ * step_kept() - Give the device a BAR that already has an address, and print where the 68k sees it.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: its number, its PCI address (two longwords), its size.
+ *
+ * Return: FALSE for other operands.
+ */
+static BOOL step_kept(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    ULONG numbers[KEPT_NUMBERS];
+    char key[LOGIC_KEY_TEXT];
+
+    if (!logic_numbers(operands, numbers, KEPT_NUMBERS) || numbers[0] >= BARS)
+        return FALSE;
+    struct pci_bar_info *bar = &core->device.bars[numbers[0]];
+    bar->present = TRUE;
+    bar->type = PCI_REGION_MEM;
+    bar->bus_addr = (pci_addr_t)pci_window_u64(&numbers[1]);
+    bar->size = numbers[3];
+    bar->virt_addr = pci_bus_to_virt(&core->device, bar->bus_addr, bar->size, PCI_REGION_TYPE, PCI_REGION_MEM);
+    logic_key(key, prefix, ".virtual");
+    kv_hex(key, (ULONG)bar->virt_addr);
     return TRUE;
 }
 
@@ -1324,6 +1375,7 @@ static const struct LogicStep steps[] = {
     {"translate", step_translate}, {"pool", step_pool},
     {"bar", step_bar},             {"configure", step_configure},
     {"module", step_module},       {"outbound-flags", step_outbound_flags},
+    {"outbound-high", step_outbound_high}, {"kept", step_kept},
     {"buses", step_buses},         {"bridge", step_bridge},
     {"slots", step_slots},         {"receiver", step_receiver}, {"window", step_window},
     {"intlib", step_intlib},

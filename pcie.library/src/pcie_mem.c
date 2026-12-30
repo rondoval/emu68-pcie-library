@@ -73,8 +73,20 @@ void LibReleaseDMAForBoard(struct pci_dev *dev asm("a0"), APTR mem asm("a1"), UL
  *     and the reverse for PhysicToLogic.
  *
  * When no device handle is supplied the translation cannot be performed and
- * NULL is returned.
+ * NULL is returned.  The same goes for a PCI address above 4 GiB, which the
+ * calls' 32-bit pointers cannot hold.
  * ----------------------------------------------------------------------- */
+
+/**
+ * pcie_bus_pointer() - Turn a PCI address into the pointer openpci returns it as.
+ * @bus: the address; 0 for none.
+ *
+ * Return: the pointer, or NULL for an address that needs more than 32 bits.
+ */
+static APTR pcie_bus_pointer(pci_addr_t bus)
+{
+    return u64_hi32(bus) == 0 ? (APTR)(ULONG)bus : NULL;
+}
 
 APTR LibLogicToPhysic(APTR addr asm("a0"), struct pci_dev *dev asm("a1"), struct PCIELibBase *base asm("a6"))
 {
@@ -89,12 +101,11 @@ APTR LibLogicToPhysic(APTR addr asm("a0"), struct pci_dev *dev asm("a1"), struct
         if (!bar->present || !bar->virt_addr)
             continue;
         ULONG virt = (ULONG)bar->virt_addr;
-        ULONG size = (ULONG)bar->size;
-        if ((ULONG)addr >= virt && (ULONG)addr < virt + size)
-            return (APTR)(ULONG)(bar->bus_addr + ((ULONG)addr - virt));
+        if ((ULONG)addr >= virt && (ULONG)addr - virt < bar->size)
+            return pcie_bus_pointer(bar->bus_addr + ((ULONG)addr - virt));
     }
     /* Otherwise it has to be RAM the device can reach */
-    return (APTR)(ULONG)pci_virt_to_bus(idev, addr, 1, PCI_REGION_SYS_MEMORY, PCI_REGION_SYS_MEMORY);
+    return pcie_bus_pointer(pci_virt_to_bus(idev, addr, 1, PCI_REGION_SYS_MEMORY, PCI_REGION_SYS_MEMORY));
 }
 
 APTR LibPhysicToLogic(APTR addr asm("a0"), struct pci_dev *dev asm("a1"), struct PCIELibBase *base asm("a6"))

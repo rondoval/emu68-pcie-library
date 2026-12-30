@@ -126,7 +126,7 @@ def test_an_address_above_4_gib_is_never_cut_to_32_bits(core):
     """pci_logic_to_physic_addr() returns a pointer; a driver for such a bridge needs PRM_DMAOffset."""
     build, found = core(OUTBOUND, "inbound=4,0x01000000,0x01000000,0,0x78800000", *ram(LOW), "build",
                         "translate=0x01000000")[-2:]
-    assert (build["built"], build["regions"]) == ("yes", "1")
+    assert (build["built"], build["regions"]) == ("yes", "2")
     assert numbers(found, "bus") == (0,)
 
 
@@ -137,9 +137,27 @@ def test_ram_outside_the_window_has_no_bus_address(core):
     assert numbers(found, "bus") == (0,)
 
 
-def test_an_outbound_window_beyond_32_bits_is_left_out(core):
-    step = core("outbound=0xfe000000,0xfa000000,0x04000000", IDENTITY, *ram(LOW), "build")[-1]
-    assert (step["built"], step["regions"]) == ("yes", "1")
+# A window above 4 GiB on the bus, and a device's registers in it: a PC's firmware put an xHCI controller there.
+ABOVE = ("outbound=0x12000000,0xfa000000,0x02000000", "outbound-high=2")
+KEPT_ABOVE = "kept=0,2,0x12000000,0x4000"
+
+
+def test_a_bar_above_4_gib_has_a_68k_address_but_no_32_bit_pci_address(core):
+    """pci_logic_to_physic_addr() must not return 0x12000000, which is somewhere else."""
+    kept, first, last = core(*ABOVE, IDENTITY, *ram(LOW), "build", KEPT_ABOVE, "translate=0xfa000000",
+                             "translate=0xfa003fff")[-3:]
+    assert numbers(kept, "virtual") == (0xFA000000,)
+    assert numbers(first, "bus") == numbers(last, "bus") == (0,)
+
+
+@pytest.mark.parametrize("window", [ABOVE, ("outbound=0xfe000000,0xfa000000,0x04000000",)], ids=["above", "across"])
+def test_no_bar_is_placed_in_a_window_above_4_gib(core, window):
+    """Such a window is there for addresses that somebody else assigned. The tags have 32 bits, so they speak of none."""
+    build, tags, _, step = core(*window, IDENTITY, "build", "tags", REGISTERS, "configure")[-4:]
+    assert build["regions"] == "1"
+    assert numbers(tags, "low", "host") == (0, 0)
+    assert assigned(step) == {}
+    assert numbers(step, "command") == (MASTER,)
 
 
 # A module and the library need not be of the same age (libraries/pcihostbridge.h).
@@ -217,6 +235,14 @@ def test_bars_that_fit_get_an_address_and_are_decoded(core):
     assert assigned(step) == {0: WINDOW_START, 2: WINDOW_START + 0x4000}
     assert numbers(step, "register.0", "register.1", "register.2") == (0xC0000004, 0, 0xC0004000)
     assert numbers(step, "command") == (MEMORY | MASTER,)
+
+
+def test_an_address_in_a_bar_is_translated_there_and_back(core):
+    first, last, behind = core(OUTBOUND, IDENTITY, "build", REGISTERS, "configure", "translate=0xfa000000",
+                               "translate=0xfa003fff", "translate=0xfa004000")[-3:]
+    assert numbers(first, "bus", "back") == (0xC0000000, 0xFA000000)
+    assert numbers(last, "bus", "back") == (0xC0003FFF, 0xFA003FFF)
+    assert numbers(behind, "bus") == (0,)
 
 
 @pytest.mark.parametrize("bars", [(TOO_LARGE,), (HUGE,), (TOO_LARGE, ROM)], ids=["256 MiB", "16 GiB", "with a ROM"])

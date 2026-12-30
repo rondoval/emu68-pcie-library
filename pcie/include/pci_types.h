@@ -36,7 +36,7 @@
 #endif
 
 #define CONFIG_PCI_BRIDGE_MEM_ALIGNMENT 0x100000 /* minimum alignment for bridge memory windows (1 MiB) */
-// #define CONFIG_SYS_PCI_64BIT             /* enable 64-bit PCI bus addresses (pci_addr_t = u64); disabled: u32 */
+#define CONFIG_SYS_PCI_64BIT /* PCI bus addresses have 64 bits (pci_addr_t = u64); disabled: u32 */
 #define CONFIG_PHYS_64BIT /* CPU physical addresses are 64-bit (phys_addr_t = u64) */
 // #define CONFIG_PCI_MAP_SYSTEM_MEMORY     /* define if Fast RAM has a 1:1 virt-to-phys mapping */
 #define CONFIG_NR_DRAM_BANKS 4 /* number of Fast RAM regions exposed to the allocator (Pi4 has 3 + 1 reserved) */
@@ -193,8 +193,8 @@ struct pci_bus
  * assigned a bus address.  Slots that are absent, failed allocation, or are
  * the upper 32-bit half of a 64-bit pair are left zeroed (present == FALSE).
  *
- * Using pci_addr_t / pci_size_t ensures the cache remains correct when
- * CONFIG_SYS_PCI_64BIT is enabled without any further changes here.
+ * A BAR above 4 GiB on the bus is held with its whole address; the 68k reaches
+ * it at virt_addr.
  */
 struct pci_bar_info
 {
@@ -202,11 +202,10 @@ struct pci_bar_info
 	u8 type;				 /* PCI_REGION_MEM (0) or PCI_REGION_IO (1) */
 	BOOL is64;				 /* TRUE for the low slot of a 64-bit MEM BAR;
 								slot+1 is consumed and stays not-present */
-	pci_addr_t bus_addr;	 /* assigned PCIe bus address (u32 today, u64 with CONFIG_SYS_PCI_64BIT) */
+	pci_addr_t bus_addr;	 /* assigned PCIe bus address */
 	pci_size_t size;		 /* BAR size in bytes */
 	pci_size_t bar_response; /* raw BAR sizing response (all-1s write-back) including flag bits;
 								for 64-bit MEM BARs this is the full bar64 value; */
-	/* NOTE: size and bar_response widen to u64 when CONFIG_SYS_PCI_64BIT is enabled */
 	void *virt_addr;		 /* 68k address; NULL for I/O BARs (PCI I/O is not mapped) */
 };
 
