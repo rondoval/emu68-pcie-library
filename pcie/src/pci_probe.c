@@ -19,6 +19,8 @@
 #include <format.h>
 #include <pci.h>
 #include <pci_auto.h>
+#include <pci_host.h>
+#include <pci_keep.h>
 #include <pci_probe.h>
 #include <pci_io.h>
 #include <pci_util.h>
@@ -90,12 +92,18 @@ s32 pci_probe_bus(struct pci_bus *bus)
 		bus->sysBase = bus->parent->sysBase;
 	}
 
+	const BOOL keep = pci_keeps_setup(bus->controller);
+
 	bus->pci_bridge->flags |= DM_FLAG_ACTIVATED;
-	bus->bus_number = ++bus->controller->bus_number_last;
+	if (!keep) /* else it has the firmware's number */
+		bus->bus_number = bus->controller->bus_number_last + 1;
+	if (bus->bus_number > bus->controller->bus_number_last)
+		bus->controller->bus_number_last = bus->bus_number;
 	bus->bus_number_last_sub = bus->bus_number;
 
 	KprintfT("[pcie] %s: probing bus %ld/%s\n", __func__, bus->bus_number, bus->name);
-	pciauto_prescan_setup_bridge(bus);
+	if (!keep)
+		pciauto_prescan_setup_bridge(bus);
 
 	ret = pci_bind_bus_devices(bus);
 	if (ret)
@@ -111,7 +119,8 @@ s32 pci_probe_bus(struct pci_bus *bus)
 		goto fail;
 	}
 
-	pciauto_postscan_setup_bridge(bus);
+	if (!keep)
+		pciauto_postscan_setup_bridge(bus);
 	return 0;
 
 fail:
@@ -129,7 +138,7 @@ s32 pci_auto_config_devices(struct pci_bus *bus)
 		struct pci_device *device = (struct pci_device *)node;
 
 		KprintfT("[pcie] %s: device %s\n", __func__, device->name);
-		s32 ret = pciauto_config_device(device);
+		s32 ret = pci_keeps_setup(bus->controller) ? pci_keep_device(device) : pciauto_config_device(device);
 		if (ret < 0)
 		{
 			Kprintf("[pcie] %s: Failed to configure device %s: %ld\n", __func__, device->name, ret);

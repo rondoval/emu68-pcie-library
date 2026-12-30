@@ -106,6 +106,9 @@ On all machines:
   one that sets a flag in the new field `hb_Flags` that it does not know. See the developer guide, §16.
 - **`hb_FirstBus` is the number of the bridge's root bus,** and `HBMapConfig()` gets the bridge's own
   bus numbers. Nothing changes for a bridge whose root bus is 0, as on every Pi.
+- **A host-bridge module can ask to keep the firmware's setup** (`PCIHBF_KEEP_SETUP`): bus numbers,
+  bridge windows and BARs stay as they are. It is for machines whose firmware sets up PCI, and no Pi
+  uses it. See the developer guide, §16.
 - **The library works with 64-bit PCI addresses inside.** A host-bridge module may report a window
   above 4 GiB. BARs are still placed below, so nothing changes on a Pi. `pci_logic_to_physic_addr()`
   returns NULL for an address above 4 GiB, in a BAR as in RAM.

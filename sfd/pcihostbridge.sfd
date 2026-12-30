@@ -17,7 +17,7 @@ void HBDetach(struct PCIHostBridge *bridge) (A0)
 * when it cannot be reached; valid until the next HBMapConfig. The root bus is
 * hb_FirstBus
 APTR HBMapConfig(struct PCIHostBridge *bridge, ULONG bus, ULONG devfn) (A0,D0,D1)
-* -48: pcie.library has enumerated the buses and assigned every BAR
+* -48: pcie.library has enumerated the buses, and the BARs have their addresses
 void HBBusReady(struct PCIHostBridge *bridge) (A0)
 * -54: Attach an Exec interrupt server to an interrupt source and enable it
 LONG HBAddIntServer(struct PCIHostBridge *bridge, ULONG source, struct Interrupt *server) (A0,D0,A1)

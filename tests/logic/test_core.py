@@ -170,20 +170,20 @@ def attached(core, size: int, flags: int) -> dict[str, str]:
     return core("tree=TREES:cm4-guest.dtb", f"module={size},{flags:#x}", "attach")[-1]
 
 
-@pytest.mark.parametrize("size", [FIRST_SIZE, TODAY_SIZE, TODAY_SIZE + 20], ids=["the first", "today's", "a newer one"])
-def test_a_module_of_any_age_is_taken(core, size):
+@pytest.mark.parametrize("size, flags", [(FIRST_SIZE, 0), (TODAY_SIZE, 0), (TODAY_SIZE + 20, 0), (TODAY_SIZE, KEEP_SETUP)],
+                         ids=["the first", "today's", "a newer one", "with a setup to keep"])
+def test_a_module_of_any_age_is_taken(core, size, flags):
     """A field the module does not have reads 0, whatever is in memory behind its structure."""
-    step = attached(core, size, 0)
+    step = attached(core, size, flags)
     assert (step["attached"], step["own"]) == ("1", "yes")
-    assert numbers(step, "flags") == (0,)
+    assert numbers(step, "flags") == (flags,)
 
 
 @pytest.mark.parametrize("size, flags", [
     (FIRST_SIZE - 2, 0),
     (TODAY_SIZE, 1 << 31),
     (TODAY_SIZE + 20, 1 << 31),
-    (TODAY_SIZE, KEEP_SETUP),
-], ids=["too old", "unknown flag", "unknown flag of a newer one", "keep the setup, which the library cannot do yet"])
+], ids=["too old", "unknown flag", "unknown flag of a newer one"])
 def test_a_bridge_the_library_cannot_drive_is_detached(core, size, flags):
     step = attached(core, size, flags)
     assert step["attached"] == "0"
@@ -266,6 +266,156 @@ def test_io_space_is_not_decoded_without_a_window_for_it(core):
     step = configured(core, REGISTERS, PORTS)
     assert assigned(step) == {0: WINDOW_START}
     assert numbers(step, "command") == (MEMORY | MASTER,)
+
+
+# A bus the firmware has set up (pci_keep.c). A function's registers at 0x10 are its BARs, at 0x18 a bridge's bus
+# numbers (primary, secondary, subordinate from the lowest byte up) and at 0x20 its memory window (base, limit).
+IO = 1
+DEVICE, PCI_BRIDGE, HOST = 0x010802, 0x060400, 0x060000  # classes: an NVMe drive, a PCI-to-PCI bridge, a host bridge
+SIZED = "bar=0,0xffffc004,0xffffffff"               # 64-bit, 16 KiB
+SIZED_AT_2 = "bar=2,0xfffff000,0"                   # 32-bit, 4 KiB
+AT_0 = ("register=0x10,0xc2340004", "register=0x14,0")
+AT_2 = "register=0x18,0xc1000000"
+BUSES = "buses=0,0,255"
+
+
+def scanned(core, *steps: str, window=(OUTBOUND,), buses: str = BUSES) -> dict[str, str]:
+    """What the library makes of these functions."""
+    step = core(*window, IDENTITY, *ram(LOW), "build", buses, *steps, "scan")[-1]
+    assert (step["scanned"], step["interruptible"]) == ("yes", "no")
+    return step
+
+
+def found(step: dict[str, str]) -> list[str]:
+    """The functions found, as "<bus> <devfn>"."""
+    return [step[f"found.{i}"] for i in range(sum(key.startswith("found.") for key in step))]
+
+
+def in_use(step: dict[str, str], function: int = 0) -> dict[int, tuple[int, int]]:
+    """The 68k address and the size of each BAR a driver can use."""
+    prefix = f"bar.{function}."
+    return {int(key[len(prefix):]): tuple(int(word, 16) for word in value.split())
+            for key, value in step.items() if key.startswith(prefix)}
+
+
+def test_a_device_keeps_the_addresses_the_firmware_gave_it(core):
+    step = scanned(core, f"firmware=0,8,{DEVICE},{MEMORY | MASTER}", SIZED, *AT_0, SIZED_AT_2, AT_2)
+    assert found(step) == ["0 8"]
+    assert in_use(step) == {0: (0xFC340000, 0x4000), 2: (0xFB000000, 0x1000)}
+    assert (step["changed.0"], step["exposed"]) == ("nothing", "no")
+
+
+def test_a_host_bridge_decodes_while_it_is_sized(core):
+    """The RAM may be behind the same switch."""
+    step = scanned(core, f"firmware=0,0,{HOST},{MEMORY}", SIZED, *AT_0)
+    assert (step["changed.0"], step["exposed"]) == ("nothing", "yes")
+
+
+def test_decoding_is_switched_on_for_a_device_the_firmware_did_not_use(core):
+    """Bus mastering is not: the device may still have work from the firmware. Drivers call pci_set_master()."""
+    step = scanned(core, f"firmware=0,8,{DEVICE},0", SIZED, *AT_0)
+    assert (step["changed.0"], numbers(step, "command.0")) == ("0x4", (MEMORY,))
+    assert list(in_use(step)) == [0]
+
+
+@pytest.mark.parametrize("address", ["0x4", "0xc4000004", "0x01000004"],
+                         ids=["none", "in no window", "in the RAM"])
+@pytest.mark.parametrize("command", [0, MEMORY | MASTER], ids=["not decoded", "decoded"])
+def test_a_bar_without_a_usable_address_is_not_used_and_gets_none(core, address, command):
+    step = scanned(core, f"firmware=0,8,{DEVICE},{command}", SIZED, f"register=0x10,{address}")
+    assert (in_use(step), step["changed.0"]) == ({}, "nothing")
+
+
+def test_a_bar_that_reaches_past_the_window_is_not_used(core):
+    step = scanned(core, f"firmware=0,8,{DEVICE},{MEMORY}", SIZED, "register=0x10,0xc0000004",
+                   window=("outbound=0xc0000000,0xfa000000,0x2000",))
+    assert (in_use(step), step["changed.0"]) == ({}, "nothing")
+
+
+@pytest.mark.parametrize("command, usable", [(0, []), (MEMORY, [2])], ids=["not decoded", "decoded"])
+def test_one_bar_without_an_address_leaves_decoding_to_the_firmware(core, command, usable):
+    """Switched on, the device would answer at address 0 as well."""
+    step = scanned(core, f"firmware=0,8,{DEVICE},{command}", SIZED, SIZED_AT_2, AT_2)
+    assert (list(in_use(step)), step["changed.0"]) == (usable, "nothing")
+
+
+def test_a_bar_above_4_gib_is_used(core):
+    step = scanned(core, f"firmware=0,8,{DEVICE},{MEMORY}", SIZED, "register=0x10,0x12340004", "register=0x14,2",
+                   window=ABOVE)
+    assert (in_use(step), step["changed.0"]) == ({0: (0xFA340000, 0x4000)}, "nothing")
+
+
+def test_an_io_bar_is_used_with_a_window_for_it(core):
+    """Its upper 16 bits may be missing, so its size is not the inverted response. The 68k has no address for it."""
+    ports = ("bar=0,0x0000ff01,0", "register=0x10,0x3001")
+    window = ("outbound=0x1000,0,0xf000", "outbound-flags=1")
+    step = scanned(core, f"firmware=0,8,{DEVICE},0", *ports, window=window)
+    assert (in_use(step), numbers(step, "command.0")) == ({0: (0, 0x100)}, (IO,))
+    step = scanned(core, f"firmware=0,8,{DEVICE},0", *ports)
+    assert (in_use(step), step["changed.0"]) == ({}, "nothing")
+
+
+def test_message_interrupts_are_off_until_a_driver_wants_them(core):
+    """The MSI capability at 0x40, enabled."""
+    step = scanned(core, f"firmware=0,8,{DEVICE},{MEMORY | 0x100000}", "register=0x34,0x40", "register=0x40,0x00810005")
+    assert step["changed.0"] == "0x40"
+
+
+def bridge(bus: int, devfn: int, numbers_register: int, command: int = MEMORY | MASTER, window: int = 0xC230C230) -> list[str]:
+    """A PCI-to-PCI bridge, with its bus numbers and its memory window."""
+    return [f"firmware={bus},{devfn},{PCI_BRIDGE},{command}", f"register=0x18,{numbers_register:#x}", f"register=0x20,{window:#x}",
+            "register=0x24,0x0000fff0", "register=0x1c,0x000000f0"]
+
+
+def behind(bus: int) -> tuple[str, ...]:
+    """A device on that bus."""
+    return (f"firmware={bus},0,{DEVICE},{MEMORY | MASTER}", SIZED, *AT_0)
+
+
+def test_buses_keep_the_numbers_the_firmware_gave_them(core):
+    """There may be gaps, for devices plugged in later, and a bridge behind a bridge."""
+    step = scanned(core, *bridge(0, 8, 0x090500), *bridge(5, 0, 0x070705), *behind(7))
+    assert found(step) == ["0 8", "5 0", "7 0"]
+    assert in_use(step, 2) == {0: (0xFC340000, 0x4000)}
+    assert {step[f"changed.{i}"] for i in range(3)} == {"nothing"}
+    assert (step["last"], step["exposed"]) == ("7", "no")
+
+
+def test_the_library_s_numbers_run_on_from_the_bridge_before(core):
+    step = scanned(core, *bridge(128, 8, 0x848280), *behind(0x82), buses="buses=3,128,191")
+    assert (found(step), step["last"]) == (["3 8", "5 0"], "5")
+    assert (step["changed.0"], step["changed.1"]) == ("nothing", "nothing")
+
+
+@pytest.mark.parametrize("bus_numbers, device_bus", [(0, 1), (0x000100, 1), (0x010109, 1), (0xFFC800, 0xC8), (0x040000, 1)],
+                         ids=["none", "last below first", "another primary", "past the bridge's last", "its own bus"])
+def test_a_bus_without_a_valid_number_is_not_scanned(core, bus_numbers, device_bus):
+    """It gets none either. The bridge itself is there."""
+    step = scanned(core, *bridge(0, 8, bus_numbers), *behind(device_bus), buses="buses=0,0,191")
+    assert found(step) == ["0 8"]
+    assert (step["changed.0"], step["changed.1"], step["last"]) == ("nothing", "nothing", "0")
+
+
+def test_of_two_bridges_to_one_bus_the_first_leads_there(core):
+    step = scanned(core, *bridge(0, 8, 0x010100), *bridge(0, 16, 0x010100), *behind(1))
+    assert found(step) == ["0 8", "0 16", "1 0"]
+
+
+@pytest.mark.parametrize("window, command", [(0xC230C230, MEMORY | MASTER), (0x0000FFF0, MASTER), (0, MASTER)],
+                         ids=["open", "closed", "never set"])
+def test_a_bridge_forwards_what_it_has_a_window_for(core, window, command):
+    """Without the bus master bit no DMA of the devices behind it gets through."""
+    step = scanned(core, *bridge(0, 8, 0x010100, command=0, window=window), *behind(1))
+    assert (step["changed.0"], numbers(step, "command.0")) == ("0x4", (command,))
+
+
+@pytest.mark.parametrize("command, functions", [(0, ["0 8"]), (MEMORY | MASTER, ["0 8", "1 0"])],
+                         ids=["not decoded", "decoded"])
+def test_behind_a_bridge_that_does_not_forward_nothing_is_found(core, command, functions):
+    """The bridge's own BAR has no address. Switched on, the bridge would answer at 0, where the devices' DMA may go."""
+    step = scanned(core, *bridge(0, 8, 0x010100, command=command), SIZED, "register=0x10,0x4", *behind(1))
+    assert found(step) == functions
+    assert (numbers(step, "command.0"), step["changed.1"]) == ((command | MASTER,), "nothing")
 
 
 # What receives the message interrupts (pci_msg.c). The module of the Pi 5's connector reports MIP1 when the bridge

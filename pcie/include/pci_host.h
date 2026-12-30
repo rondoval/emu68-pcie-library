@@ -39,6 +39,18 @@ static inline u32 pci_host_bus(const struct pci_controller *ctlr, u32 bus)
 	return bus - ctlr->bus_number_base + ctlr->bridge.hb_FirstBus;
 }
 
+/* The library's number for the bridge's bus @host_bus: the way back from pci_host_bus(). */
+static inline u32 pci_library_bus(const struct pci_controller *ctlr, u32 host_bus)
+{
+	return host_bus - ctlr->bridge.hb_FirstBus + ctlr->bus_number_base;
+}
+
+/* Whether the firmware has set up what is behind the bridge, and it has to stay so (pci_keep.h). */
+static inline BOOL pci_keeps_setup(const struct pci_controller *ctlr)
+{
+	return (ctlr->bridge.hb_Flags & PCIHBF_KEEP_SETUP) != 0;
+}
+
 /**
  * pci_host_map_config() - the configuration space of one function
  * @ctlr:  Controller the function is behind
@@ -59,7 +71,7 @@ static inline volatile u8 *pci_host_map_config(const struct pci_controller *ctlr
 									  (PCI_DEV(bdf) << 3) | PCI_FUNC(bdf));
 }
 
-/* HBBusReady(): enumeration and BAR assignment are done. */
+/* HBBusReady(): the library is done with enumeration and BARs. */
 static inline void pci_host_bus_ready(const struct pci_controller *ctlr)
 {
 	struct Library *PCIHostBridgeBase = ctlr->host;

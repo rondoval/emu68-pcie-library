@@ -12,6 +12,7 @@
 #include <errors.h>
 
 #include <pci.h>
+#include <pci_host.h>
 #include <pci_irq.h>
 #include <pci_io.h>
 #include <pci_util.h>
@@ -120,6 +121,9 @@ void pci_assign_irq(struct pci_device *dev)
 	KprintfT("[pcie] %s: pin %ld -> source 0x%lx\n", __func__, pin, target->intx.source);
 
 	/* The swizzled pin goes into PCI_INTERRUPT_LINE: it is what openpci
-	 * reports as the device's irq (pcie_main.c) and PRM_InterruptLine. */
-	pci_write_config8(target, PCI_INTERRUPT_LINE, (u32)pin);
+	 * reports as the device's irq (pcie_main.c) and PRM_InterruptLine.
+	 * Both come from pin_routed, so firmware that has its own number in
+	 * the register can keep it. */
+	if (!pci_keeps_setup(pci_get_controller(dev->bus)))
+		pci_write_config8(target, PCI_INTERRUPT_LINE, (u32)pin);
 }

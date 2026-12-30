@@ -3,3 +3,4 @@ set(PCIE_TEST_WARNINGS -Wall -Wextra -Wconversion -Wsign-conversion -Wshadow -Wm
     -Wstrict-prototypes)
 
 add_subdirectory(logic)
+add_subdirectory(hardware)

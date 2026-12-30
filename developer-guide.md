@@ -878,7 +878,7 @@ node.  Name your module after the node it drives and return NULL for a node you 
 | -30 | `HBAttach(node)` | Bring the bridge up (reset, windows, link) and return its `struct PCIHostBridge`, or NULL |
 | -36 | `HBDetach(hb)` | Quiesce, power the port down, free everything |
 | -42 | `HBMapConfig(hb, bus, devfn)` | Pointer to that function's 4 KiB of configuration space, or NULL when it cannot be reached; valid until the next call |
-| -48 | `HBBusReady(hb)` | The library has enumerated the bus and assigned the BARs |
+| -48 | `HBBusReady(hb)` | The library has enumerated the bus, and the BARs have their addresses |
 | -54 | `HBAddIntServer(hb, source, isr)` | Attach an Exec interrupt server to an interrupt source and enable it |
 | -60 | `HBRemIntServer(hb, source, isr)` | Disable the source and detach |
 | -66 | `HBSetIntMask(hb, source, masked)` | Gate a message source; callable from an interrupt server |
@@ -921,9 +921,25 @@ the same in all of them.
 So if a library that does not know your new field would do harm, the field needs a flag as well.
 `struct PCIWindow` never changes, because the windows are arrays.
 
-`PCIHBF_KEEP_SETUP` is the first flag.  It is for a machine whose firmware has set up the devices, and
-asks the library to keep bus numbers, bridge windows and BARs as they are.  `pcie.library` 3.0
-defines it but cannot do it yet, and refuses a bridge that sets it.
+**Keeping the firmware's setup.**  `PCIHBF_KEEP_SETUP` in `hb_Flags` is for a machine whose firmware
+has set up the buses and the devices.  The library then assigns nothing:
+
+- It keeps the bus numbers and the windows of the PCI-to-PCI bridges.  A bridge without valid bus
+  numbers is listed, but what is behind it is not found.  The same goes for a bridge whose memory
+  decoding is off and has to stay off, because a BAR of its own is not usable.
+- It keeps the BARs.  One whose address is 0, or in none of the bridge's outbound windows, is not used.
+  So report every window the firmware placed BARs in, also one above 4 GiB on the bus: the 68K reaches
+  those BARs through `pw_Virtual`, and only `pci_logic_to_physic_addr()` has no answer for them.
+- To learn the size of a device's BARs it writes all ones to them and then the old values.  Meanwhile
+  the device decodes no address and interrupts are disabled, so `HBMapConfig` must not wait or need an
+  interrupt.  A device that Emu68 or the firmware is using must bear that, or stay out of the
+  configuration space the module shows.
+- It switches MSI and MSI-X off in every device.  A driver switches them on again.
+- It switches address decoding on where all BARs of the kind have an address, and bus mastering in the
+  PCI-to-PCI bridges.  A device's own bus mastering stays as it is until the driver calls
+  `pci_set_master()`.
+
+`HBAttach` must not reset the bridge then, nor `HBDetach` switch it off.
 
 What stays on which side:
 
@@ -944,7 +960,7 @@ Broadcom modules are the worked example: `hostbridge/brcmstb/` is the shared bri
 
 Limits of the interface as it stands: a message is one address and a data value per slot, which
 fits a demultiplexer in the bridge or a GICv2m frame but not a GICv3 ITS; the library uses at
-most 32 message slots per bridge; device BARs are placed below 4 GiB on the bus.
+most 32 message slots per bridge; the library itself places BARs below 4 GiB on the bus only.
 
 ---
 

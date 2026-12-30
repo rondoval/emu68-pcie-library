@@ -35,6 +35,17 @@ void *pci_bus_to_virt(struct pci_device *dev, pci_addr_t bus_addr,
 					  size_t len, u32 mask, u32 flags);
 
 /**
+ * pci_bus_in_window() - Tell whether a BAR's addresses are in a window of the host bridge
+ *
+ * @dev:      Device whose controller owns the windows
+ * @bus_addr: The BAR's PCI bus address
+ * @len:      Its size in bytes; it must fit in one window
+ * @type:     PCI_REGION_MEM or PCI_REGION_IO
+ * Return:    TRUE if so, even if the window is not mapped for the 68k
+ */
+BOOL pci_bus_in_window(struct pci_device *dev, pci_addr_t bus_addr, size_t len, u32 type);
+
+/**
  * pci_virt_to_bus() - Convert a 68k address to a PCI bus address
  *
  * The reverse of pci_bus_to_virt(): finds the region whose flags match and

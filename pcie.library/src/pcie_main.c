@@ -426,8 +426,8 @@ _Static_assert(HOSTBRIDGE_SIZE_MIN == 40, "the layout modules are built with");
 _Static_assert(sizeof(struct PCIWindow) == 32, "the layout modules are built with");
 #endif
 
-/* The PCIHBF_* flags this library can do what they ask for: none yet. */
-#define HOSTBRIDGE_FLAGS_KNOWN 0UL
+/* The PCIHBF_* flags this library can do what they ask for. */
+#define HOSTBRIDGE_FLAGS_KNOWN PCIHBF_KEEP_SETUP
 
 /**
  * pcie_read_bridge() - Copy a module's description of its bridge.

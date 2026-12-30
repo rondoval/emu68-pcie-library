@@ -4,7 +4,7 @@
  * which nodes of a device tree it offers to a host bridge module, and what it
  * makes of a bridge's windows. The bridge is a struct PCIHostBridge the steps
  * fill. Behind it is one made-up device, whose configuration space has base
- * address registers and nothing else.
+ * address registers and nothing else, or the functions of firmware=.
  *
  *     LogicCore <step>...
  *
@@ -44,6 +44,22 @@
  *                            base address register (register.N) and the BARs that got an address
  *                            (bar.N)
  *
+ * What the library makes of a bus the firmware has set up (pci_keep.c):
+ *
+ *     firmware=<bus>,<devfn>,<class>,<command>
+ *                            the bridge has PCIHBF_KEEP_SETUP, and behind it is one more function, at
+ *                            the bridge's bus number, with that 24-bit class and command register.
+ *                            Later bar= and register= are about this one. A class of 0x060400 is a
+ *                            PCI-to-PCI bridge
+ *     register=<offset>,<value>
+ *                            the longword the firmware left there
+ *     scan                   the scan of all buses, after build and buses=: the functions found, by
+ *                            the library's bus number (found.N), and for each firmware= in its order
+ *                            the command register (command.N), the longwords that are not as the
+ *                            firmware left them (changed.N) and the 68k address of the BARs in use
+ *                            (bar.N.M). exposed: a function decoded addresses while a BAR held ones;
+ *                            interruptible: a BAR held ones with interrupts on
+ *
  *     kept=<index>,<bus high>,<bus low>,<size>
  *                            the device has a BAR at that PCI address, which nobody here placed
  *                            there; prints its 68k address. After build
@@ -82,6 +98,7 @@
 #include <exec/execbase.h>
 #include <pci_auto.h>
 #include <pci_bar.h>
+#include <pci_keep.h>
 #include <pci_msg.h>
 
 #include <emu68test/kv.h>
@@ -137,6 +154,12 @@ enum CoreLvo : LONG
 #define BAR_ROM BARS             /* bar='s index of the expansion ROM */
 #define BAR_NUMBERS 3u           /* bar= */
 #define KEPT_NUMBERS 4u          /* kept= */
+#define FUNCTIONS_MAX 5u         /* the device, and those of firmware= */
+#define FIRMWARE_NUMBERS 4u      /* firmware= */
+#define REGISTER_NUMBERS 2u      /* register= */
+#define CLASS_BRIDGE_PCI 0x060400u
+#define CLASS_SHIFT 8u           /* below the class in its longword is the revision */
+#define HEADER_SHIFT 16u         /* the header type in the longword at PCI_CACHE_LINE_SIZE */
 #define BAR_TYPE_BITS 0xFu       /* the bits of a base address register that writes do not change */
 #define MODULE_NUMBERS 2u        /* module= */
 #define MODULE_BYTES 64u         /* room for a structure longer than today's */
@@ -171,10 +194,22 @@ static ULONG blockUsed;         /* bit n: line n is set aside */
 static ULONG blockAddress[2];   /* high, low */
 static APTR blockKey;           /* the node the last request named */
 
-/* The device's configuration space, little-endian, and what bar= gave it. */
-static ULONG configSpace[CONFIG_LONGWORDS];
-static ULONG barResponse[BARS + 1]; /* the register after all ones were written; 0: there is none */
-static ULONG barFixed[BARS + 1];    /* the bits of it that writes do not change */
+/* A PCI function: its configuration space, little-endian, and what bar= gave it. */
+struct Function
+{
+    ULONG space[CONFIG_LONGWORDS];
+    ULONG before[CONFIG_LONGWORDS]; /* the same when scan= began */
+    ULONG barResponse[BARS + 1];    /* the register after all ones were written; 0: there is none */
+    ULONG barFixed[BARS + 1];       /* the bits of it that writes do not change */
+    ULONG bus, devfn;               /* the bridge's number of its bus */
+};
+
+/* The first is the device, which answers everywhere until firmware= adds others. */
+static struct Function functions[FUNCTIONS_MAX];
+static ULONG functionCount = 1;
+static struct Function *current = functions; /* the one the steps are about */
+static BOOL exposed;       /* a function decoded addresses while a BAR held ones */
+static BOOL interruptible; /* a BAR held ones with interrupts on */
 
 /* What a step called, in order. */
 static char calls[CALLS_MAX][LOGIC_VALUE_TEXT];
@@ -280,17 +315,60 @@ static void stub_bus_ready(struct PCIHostBridge *bridge asm("a0"))
 
 /**
  * bar_register() - Find a base address register in the configuration space.
+ * @function: whose.
  * @index: its number, or BAR_ROM.
  *
  * Return: the register.
  */
-static ULONG *bar_register(ULONG index)
+static ULONG *bar_register(struct Function *function, ULONG index)
 {
-    return &configSpace[(index == BAR_ROM ? PCI_ROM_ADDRESS : PCI_BASE_ADDRESS_0 + index * sizeof(ULONG)) / sizeof(ULONG)];
+    return &function->space[(index == BAR_ROM ? PCI_ROM_ADDRESS : PCI_BASE_ADDRESS_0 + index * sizeof(ULONG)) / sizeof(ULONG)];
 }
 
 /**
- * stub_map_config() - HBMapConfig(): the one device's configuration space.
+ * function_settle() - Drop the bits of the last write that the base address registers do not have.
+ * @function: whose.
+ *
+ * Notes when a register holds the ones it is sized with at a bad time.
+ */
+static void function_settle(struct Function *function)
+{
+    const ULONG command = le32(function->space[PCI_COMMAND / sizeof(ULONG)]);
+
+    for (ULONG i = 0; i <= BAR_ROM; i++)
+    {
+        ULONG *bar = bar_register(function, i);
+
+        if (*bar == ~0UL && function->barResponse[i] != 0 && function->barResponse[i] != ~0UL)
+        {
+            exposed |= (command & (PCI_COMMAND_IO | PCI_COMMAND_MEMORY)) != 0;
+            interruptible |= logic_forbids() == 0;
+        }
+        *bar = le32(function->barResponse[i] & (le32(*bar) | function->barFixed[i]));
+    }
+}
+
+/**
+ * function_find() - Find what is at a place on the buses.
+ * @bus: the bridge's number of the bus.
+ * @devfn: the device and function.
+ *
+ * Return: the function, or NULL.
+ */
+static struct Function *function_find(ULONG bus, ULONG devfn)
+{
+    if (functionCount == 1)
+        return functions;
+    for (ULONG i = 1; i < functionCount; i++)
+    {
+        if (functions[i].bus == bus && functions[i].devfn == devfn)
+            return &functions[i];
+    }
+    return NULL;
+}
+
+/**
+ * stub_map_config() - HBMapConfig(): a function's configuration space.
  * @bridge: the bridge.
  * @bus: the bus number.
  * @devfn: the device and function.
@@ -298,20 +376,18 @@ static ULONG *bar_register(ULONG index)
  * The library asks before each access, so this is where the registers drop the bits of the last
  * write that they do not have.
  *
- * Return: the configuration space.
+ * Return: the configuration space, or NULL where nothing is.
  */
 static APTR stub_map_config(struct PCIHostBridge *bridge asm("a0"), ULONG bus asm("d0"), ULONG devfn asm("d1"))
 {
-    (void)bridge;
-    (void)devfn;
-    mappedBus = bus;
-    for (ULONG i = 0; i <= BAR_ROM; i++)
-    {
-        ULONG *bar = bar_register(i);
+    struct Function *function = function_find(bus, devfn);
 
-        *bar = le32(barResponse[i] & (le32(*bar) | barFixed[i]));
-    }
-    return configSpace;
+    (void)bridge;
+    mappedBus = bus;
+    if (function == NULL)
+        return NULL;
+    function_settle(function);
+    return function->space;
 }
 
 /**
@@ -963,7 +1039,7 @@ static BOOL step_bridge(void *context, const char *prefix, const char *operands)
     /* A bridge has two base address registers; its bus numbers are where a device has the third */
     core->device.bars_num = 2;
     for (ULONG i = 2; i < BARS; i++)
-        barResponse[i] = ~0UL;
+        current->barResponse[i] = ~0UL;
     pciauto_prescan_setup_bridge(&behind);
     print_bus_registers(core, prefix, ".scanning");
     pciauto_postscan_setup_bridge(&behind);
@@ -988,13 +1064,13 @@ static BOOL step_bar(void *context, const char *prefix, const char *operands)
     (void)prefix;
     if (!logic_numbers(operands, numbers, BAR_NUMBERS) || numbers[0] > BAR_ROM)
         return FALSE;
-    barResponse[numbers[0]] = numbers[1];
-    barFixed[numbers[0]] = numbers[0] == BAR_ROM ? 0 : BAR_TYPE_BITS;
+    current->barResponse[numbers[0]] = numbers[1];
+    current->barFixed[numbers[0]] = numbers[0] == BAR_ROM ? 0 : BAR_TYPE_BITS;
     if (numbers[2] != 0)
     {
         if (numbers[0] + 1 >= BARS)
             return FALSE;
-        barResponse[numbers[0] + 1] = numbers[2];
+        current->barResponse[numbers[0] + 1] = numbers[2];
     }
     return TRUE;
 }
@@ -1049,12 +1125,158 @@ static BOOL step_configure(void *context, const char *prefix, const char *operan
         const struct pci_bar_info *bar = &core->device.bars[i];
 
         logic_key(key, prefix, ".register.%lu", (unsigned long)i);
-        kv_hex(key, le32(*bar_register(i)));
+        kv_hex(key, le32(*bar_register(current, i)));
         if (!bar->present)
             continue;
         logic_key(key, prefix, ".bar.%lu", (unsigned long)i);
         kv_hex(key, (ULONG)bar->virt_addr);
     }
+    return operands == NULL;
+}
+
+/**
+ * step_firmware() - Put one more function behind the bridge, which the firmware has set up.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: the bridge's number of its bus, device and function, class, command register.
+ *
+ * Return: FALSE for other operands, or one function too many.
+ */
+static BOOL step_firmware(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    ULONG numbers[FIRMWARE_NUMBERS];
+
+    (void)prefix;
+    if (!logic_numbers(operands, numbers, FIRMWARE_NUMBERS) || functionCount == FUNCTIONS_MAX)
+        return FALSE;
+    core->ctrl.bridge.hb_Flags = PCIHBF_KEEP_SETUP;
+    current = &functions[functionCount++];
+    current->bus = numbers[0];
+    current->devfn = numbers[1];
+    current->space[PCI_VENDOR_ID / sizeof(ULONG)] = le32(TEST_VENDOR);
+    current->space[PCI_COMMAND / sizeof(ULONG)] = le32(numbers[3]);
+    current->space[PCI_CLASS_REVISION / sizeof(ULONG)] = le32(numbers[2] << CLASS_SHIFT);
+    if (numbers[2] == CLASS_BRIDGE_PCI)
+    {
+        current->space[PCI_CACHE_LINE_SIZE / sizeof(ULONG)] = le32((ULONG)PCI_HEADER_TYPE_BRIDGE << HEADER_SHIFT);
+        /* It has two base address registers; where a device has more are its windows */
+        for (ULONG i = 2; i <= BAR_ROM; i++)
+            current->barResponse[i] = ~0UL;
+    }
+    return TRUE;
+}
+
+/**
+ * step_register() - Say what the firmware left in a register.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: the offset of a longword, and the value.
+ *
+ * Return: FALSE for other operands.
+ */
+static BOOL step_register(void *context, const char *prefix, const char *operands)
+{
+    ULONG numbers[REGISTER_NUMBERS];
+
+    (void)context;
+    (void)prefix;
+    if (!logic_numbers(operands, numbers, REGISTER_NUMBERS) || numbers[0] / sizeof(ULONG) >= CONFIG_LONGWORDS)
+        return FALSE;
+    current->space[numbers[0] / sizeof(ULONG)] = le32(numbers[1]);
+    return TRUE;
+}
+
+/**
+ * print_changes() - Print which longwords of a function are not as the firmware left them: changed.N.
+ * @prefix: the step's prefix.
+ * @index: the function's number.
+ */
+static void print_changes(const char *prefix, ULONG index)
+{
+    const struct Function *function = &functions[index];
+    char key[LOGIC_KEY_TEXT];
+    char text[LOGIC_VALUE_TEXT] = "";
+
+    for (ULONG i = 0; i < CONFIG_LONGWORDS; i++)
+    {
+        const size_t used = strlen(text);
+
+        if (function->space[i] != function->before[i])
+            snprintf(text + used, sizeof(text) - used, "%s0x%lx", used != 0 ? " " : "", (unsigned long)(i * sizeof(ULONG)));
+    }
+    logic_key(key, prefix, ".changed.%lu", (unsigned long)(index - 1));
+    kv_str(key, text[0] != '\0' ? text : "nothing");
+    logic_key(key, prefix, ".command.%lu", (unsigned long)(index - 1));
+    kv_hex(key, le32(function->space[PCI_COMMAND / sizeof(ULONG)]) & 0xFFFF);
+}
+
+/**
+ * print_found() - Print a function the scan found: where, and the BARs in use.
+ * @core: the state.
+ * @prefix: the step's prefix.
+ * @device: what the library made of it.
+ * @number: how many were found before it.
+ */
+static void print_found(const struct Core *core, const char *prefix, const struct pci_device *device, ULONG number)
+{
+    const ULONG devfn = PCI_DEV(device->devfn) << 3 | PCI_FUNC(device->devfn);
+    const struct Function *function = function_find(pci_host_bus(&core->ctrl, device->bus->bus_number), devfn);
+    char key[LOGIC_KEY_TEXT];
+    char text[LOGIC_VALUE_TEXT];
+
+    logic_key(key, prefix, ".found.%lu", (unsigned long)number);
+    snprintf(text, sizeof(text), "%lu %lu", (unsigned long)device->bus->bus_number, (unsigned long)devfn);
+    kv_str(key, text);
+    for (ULONG i = 0; i < BARS; i++)
+    {
+        if (!device->bars[i].present)
+            continue;
+        logic_key(key, prefix, ".bar.%lu.%lu", (unsigned long)(function - functions - 1), (unsigned long)i);
+        snprintf(text, sizeof(text), "0x%lx 0x%lx%08lx", (unsigned long)device->bars[i].virt_addr,
+                 (unsigned long)(device->bars[i].size >> 32), (unsigned long)device->bars[i].size);
+        kv_str(key, text);
+    }
+}
+
+/**
+ * step_scan() - Scan all buses, and print what was found and what it cost.
+ * @context: the state.
+ * @prefix: the step's prefix.
+ * @operands: none.
+ *
+ * Return: FALSE for operands.
+ */
+static BOOL step_scan(void *context, const char *prefix, const char *operands)
+{
+    struct Core *core = context;
+    struct ExecBase *SysBase = core->base.sysBase;
+    struct pci_controller *ctrl = &core->ctrl;
+    ULONG number = 0;
+
+    for (ULONG i = 1; i < functionCount; i++)
+    {
+        function_settle(&functions[i]);
+        memcpy(functions[i].before, functions[i].space, sizeof(functions[i].before));
+    }
+    exposed = interruptible = FALSE;
+    _NewMinList(&ctrl->buses);
+    _NewMinList(&core->bus.devices);
+    core->bus.sysBase = SysBase;
+    ctrl->bus_number_last = ctrl->bus_number_base;
+    AddTailMinList(&ctrl->buses, &core->bus.node);
+    logic_print_flag(prefix, ".scanned", pci_bind_bus_devices(&core->bus) == 0 && pci_auto_config_devices(&core->bus) == 0);
+
+    for (struct MinNode *bus = ctrl->buses.mlh_Head; bus->mln_Succ; bus = bus->mln_Succ)
+    {
+        for (struct MinNode *node = ((struct pci_bus *)bus)->devices.mlh_Head; node->mln_Succ; node = node->mln_Succ)
+            print_found(core, prefix, (const struct pci_device *)node, number++);
+    }
+    for (ULONG i = 1; i < functionCount; i++)
+        print_changes(prefix, i);
+    logic_print_number(prefix, ".last", ctrl->bus_number_last);
+    logic_print_flag(prefix, ".exposed", exposed);
+    logic_print_flag(prefix, ".interruptible", interruptible);
     return operands == NULL;
 }
 
@@ -1376,6 +1598,7 @@ static const struct LogicStep steps[] = {
     {"bar", step_bar},             {"configure", step_configure},
     {"module", step_module},       {"outbound-flags", step_outbound_flags},
     {"outbound-high", step_outbound_high}, {"kept", step_kept},
+    {"firmware", step_firmware},   {"register", step_register}, {"scan", step_scan},
     {"buses", step_buses},         {"bridge", step_bridge},
     {"slots", step_slots},         {"receiver", step_receiver}, {"window", step_window},
     {"intlib", step_intlib},

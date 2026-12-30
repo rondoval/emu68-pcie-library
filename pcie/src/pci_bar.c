@@ -28,6 +28,11 @@ static const struct pci_region *pci_region_of_bus(const struct pci_controller *c
 	return NULL;
 }
 
+BOOL pci_bus_in_window(struct pci_device *dev, pci_addr_t bus_addr, size_t len, u32 type)
+{
+	return pci_region_of_bus(pci_get_controller(dev->bus), bus_addr, len, PCI_REGION_TYPE | PCI_REGION_SYS_MEMORY, type) != NULL;
+}
+
 void *pci_bus_to_virt(struct pci_device *dev, pci_addr_t bus_addr, size_t len, u32 mask, u32 flags)
 {
 	const struct pci_region *res = pci_region_of_bus(pci_get_controller(dev->bus), bus_addr, len, mask, flags);

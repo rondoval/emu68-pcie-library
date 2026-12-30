@@ -114,7 +114,15 @@ struct PCIHostBridge
  * PCIHBF_KEEP_SETUP  The firmware has set up the buses behind the bridge, and
  *                    devices may be running.  The library keeps the bus numbers,
  *                    the windows of the PCI-to-PCI bridges and the BARs as they
- *                    are.  HBDetach() leaves the bridge running.
+ *                    are, and assigns nothing: a BAR whose address is 0 or in no
+ *                    outbound window is not used, and what is behind a
+ *                    PCI-to-PCI bridge without valid bus numbers is not found.
+ *                    To learn the size of the BARs it writes to them for a moment,
+ *                    with the device's address decoding off.  It calls
+ *                    HBMapConfig() with interrupts disabled then, so that must
+ *                    not wait or need interrupts.  It switches message interrupts
+ *                    off, which drivers switch on again.
+ *                    HBDetach() leaves the bridge running.
  */
 #define PCIHBF_KEEP_SETUP (1UL << 0)
 
