@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * pi5-v26-port-incomplete.dts - no board: the Pi 5 with Emu68 26.0, whose node for the port does not say where the
+ * 68k has the PCI window.
+ */
+/include/ "pi5-v26.dts"
+
+/ {
+	emu68 {
+		bcm2712-pcie1 {
+			/delete-property/ bar-virt;
+		};
+	};
+};

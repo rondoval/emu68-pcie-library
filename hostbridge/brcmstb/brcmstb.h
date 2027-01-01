@@ -162,25 +162,9 @@ u32 brcm_pcie_encode_ibar_size(u64 size);
  */
 APTR brcm_pcie_map_config(struct brcm_pcie *pcie, ULONG bus, ULONG devfn);
 
-/* ---- brcmstb_windows.c: the windows, from a tree with "guest-ranges" ---- */
+/* ---- brcmstb_windows.c: the windows, from the device tree ---- */
 
-struct dt_pci_range;  /* pci_dt.h: a record of "ranges" or "dma-ranges" */
-struct dt_dma_window; /* devtree.h */
-
-/**
- * brcm_find_ram_fn - find the RAM in the inbound window, as the bus above the bridge has it
- * @DeviceTreeBase: devicetree.resource
- * @node:           The bridge's node
- * @window_size:    The size of the inbound window, which starts at CPU address 0
- * @ram:            Receives the 68k addresses of the RAM, and the offset to its CPU addresses
- *
- * The bus can have several ranges of 68k addresses, and more than one with the
- * first byte of /memory: the RAM's is the one that begins in the window.  So
- * CDT_FindDMARange(), which returns the first match, does not do here.
- *
- * Return: TRUE; FALSE if no range has the RAM at CPU addresses that begin in the window.
- */
-typedef BOOL (*brcm_find_ram_fn)(APTR DeviceTreeBase, APTR node, u64 window_size, struct dt_dma_window *ram);
+struct dt_pci_range; /* pci_dt.h: a record of "ranges" or "dma-ranges" */
 
 /**
  * brcm_translate_fn - find the 68k address of an outbound window
@@ -198,7 +182,6 @@ typedef u8 *(*brcm_translate_fn)(APTR DeviceTreeBase, APTR node, const struct dt
  * @DeviceTreeBase: devicetree.resource
  * @node:           The bridge's node
  * @dma:            The first record of "dma-ranges"
- * @find_ram:       How the module finds the RAM
  *
  * One byte of RAM has three addresses here:
  *
@@ -220,8 +203,32 @@ typedef u8 *(*brcm_translate_fn)(APTR DeviceTreeBase, APTR node, const struct dt
  * Return: 0, or -EINVAL when the bridge cannot make the window or no RAM is
  * reached through it.
  */
-s32 brcm_pcie_set_inbound(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node, const struct dt_pci_range *dma,
-						  brcm_find_ram_fn find_ram);
+s32 brcm_pcie_set_inbound(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node, const struct dt_pci_range *dma);
+
+/**
+ * brcm_pcie_set_inbound_legacy() - choose the inbound window where the tree states the firmware's
+ * @pcie: The bridge; its inbound window is set
+ * @dma:  The first record of "dma-ranges"
+ *
+ * For a tree without "guest-ranges".  The record says two things: which CPU memory a
+ * device may reach, and at which PCI address the firmware would have it appear.
+ * Only the first is taken from it.
+ *
+ * Where the window sits in PCI space is the host's choice: RC_BAR2 takes a base
+ * address, and the memory behind it starts at CPU address 0 either way.  The
+ * firmware chooses a base above 4 GiB (0x4_0000_0000 on a CM4, 0x10_0000_0000 on a
+ * Pi 5), which would make every DMA address one of 64 bits.  Drivers from before
+ * PRM_DMAOffset hand a device the 68k address unchanged, so the window is placed at
+ * base 0 instead: same memory, bus address == CPU address, which on these Emu68
+ * builds is the 68k address.
+ *
+ * The window also stops at 2 GiB.  Emu68 gives the 68k side no RAM beyond that, and
+ * it keeps the window below the outbound window and the MSI target, which share the
+ * 32-bit PCI space with it.
+ *
+ * Return: 0, or -EINVAL when the record leaves no window.
+ */
+s32 brcm_pcie_set_inbound_legacy(struct brcm_pcie *pcie, const struct dt_pci_range *dma);
 
 /**
  * brcm_pcie_describe_message_window() - find the interrupt controller that can receive the bridge's messages
@@ -240,6 +247,9 @@ s32 brcm_pcie_set_inbound(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node
  * fields stay NULL and the bridge's own message slots are used.
  */
 void brcm_pcie_describe_message_window(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node);
+
+/** brcm_pcie_translate() - the brcm_translate_fn for a tree with "guest-ranges": the buses above the bridge lead there */
+u8 *brcm_pcie_translate(APTR DeviceTreeBase, APTR node, const struct dt_pci_range *range);
 
 /**
  * brcm_pcie_describe_outbound() - read the outbound windows: each memory record of "ranges"

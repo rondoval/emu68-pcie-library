@@ -7,7 +7,8 @@ hostbridge/brcmstb/brcmstb_regs.h 0xFFFFFFFC               where devices send th
 hostbridge/brcmstb/bcm2711.h 0xF8000000                    a field of a register
 hostbridge/brcmstb/bcm2711.h 0xFFF00000                    a field of a register
 hostbridge/brcmstb/bcm2711.h 0xFFE06540                    a register's value: which MSI data the bridge takes
-hostbridge/bcm2711/bcm2711.c 0x80000000                    the end of the inbound window, and the mailbox's answer for success
+hostbridge/brcmstb/brcmstb_windows.c 0x80000000            the end of the inbound window: 2 GiB, a limit
+hostbridge/bcm2711/bcm2711.c 0x80000000                    the mailbox's answer for success
 hostbridge/bcm2712/bcm2712_regs.h 0xFFFFF000               a field of a register
 pcie/src/pci_auto.c 0xFFF00000                             a mask: whole MiB
 pcie/src/pci_auto.c 0xFFFF0000                             a mask: the high half

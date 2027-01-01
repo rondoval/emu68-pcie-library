@@ -26,10 +26,9 @@ Changes since v2.8, when the library was called `bcmpcie.library`.
 
 ## New features
 
-- **Raspberry Pi 5: the external PCIe connector.** It needs an Emu68 for the Pi 5 with
-  `devicetree.resource` 2.0 that describes the port in its device tree; the Pi 5 betas up to
-  0.2.7 do not, and the port stays off there. The port the Pi's own I/O chip (RP1) uses is left alone. With nothing
-  connected the library still opens and `lspci` shows the port alone.
+- **Raspberry Pi 5: the external PCIe connector.** It needs Emu68 26.0 or
+  later. The port the Pi's own I/O chip (RP1) uses is left alone. With nothing connected the
+  library still opens and `lspci` shows the port alone.
 - **Raspberry Pi 5: each message interrupt of a device on the connector can be a line of its
   own,** through the Pi's MIP, in place of one line shared by all of them. It needs
   `interrupt.library` 2.1 with `LIBS:bcm2712-mip.intc` and an Emu68 whose device tree gives the

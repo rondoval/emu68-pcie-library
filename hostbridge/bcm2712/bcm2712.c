@@ -4,11 +4,15 @@
  * Pi 5), the one on the board's FPC connector.
  *
  * The BCM2712 has three such bridges, and Emu68 leaves this one (pcie1) to
- * the 68k.  pcie2 carries the RP1, which Emu68 itself runs on: its node is
- * "reserved", so pcie.library never passes it to this module.
+ * the 68k.  pcie2 carries the RP1, which Emu68 itself runs on.  This module must
+ * never touch it: the PiStorm's bus would stop.
  *
- * Every address comes from devicetree.resource 2.0.  An Emu68 without that, or
- * without 68k addresses in its tree, is refused.
+ *   with "guest-ranges" (CDT_HasGuestRanges())  the node of pcie2 is "reserved",
+ *       so pcie.library does not pass it to this module, and the tree has 68k
+ *       addresses.
+ *   without it, as on Emu68 26.0  nothing marks pcie2, and pcie.library offers it
+ *       like pcie1.  /emu68/bcm2712-pcie1 describes the port that is for drivers:
+ *       bcm2712_describe_port_legacy() takes that one and no other.
  *
  * This file is what the BCM2712 does its own way, after Linux's
  * drivers/pci/controller/pcie-brcmstb.c (bcm2712_cfg); the bring-up is in
@@ -30,6 +34,7 @@
 #include <brcmstb.h>
 #include <bcm2712_regs.h>
 #include <bits.h>
+#include <byteorder.h>
 #include <debug.h>
 #include <devtree.h>
 #include <errors.h>
@@ -45,67 +50,69 @@ static inline void *brcm_reg(const struct brcm_pcie *pcie, u32 offset)
 
 /* ---- device tree: addresses and windows ---- */
 
-/**
- * bcm2712_registers() - Find the registers of a node.
- * @DeviceTreeBase: devicetree.resource.
- * @node: The node, or NULL.
+/* The node in which an Emu68 without "guest-ranges" describes the port.  Each
+ * property has two cells:
  *
- * Return: their 68k address, or NULL.
- */
-static u8 *bcm2712_registers(APTR DeviceTreeBase, APTR node)
-{
-	APTR address = NULL;
+ *     "reg"       the 68k address of the registers, and their size
+ *     "bar-virt"  the 68k address of the one outbound window Emu68 maps, and its size
+ *     "bar-phys"  the window's CPU address, high half first
+ *     "bar-bus"   its PCI address, high half first
+ *
+ * The bridge's own "ranges" are the firmware's there, with larger windows at other
+ * addresses. */
+#define BCM2712_LEGACY_PORT "/emu68/bcm2712-pcie1"
 
-	if (node == NULL || DT_GetRegAddress(node, 0, &address, NULL) != DTERR_OK)
-		return NULL;
-	return address;
+/**
+ * bcm2712_read_pair() - Read a property of two cells.
+ * @DeviceTreeBase: devicetree.resource.
+ * @key: The node.
+ * @name: The property.
+ * @first: Receives the first cell.
+ * @second: Receives the second one.
+ *
+ * Return: TRUE; FALSE if the node has no such property of that length.
+ */
+static BOOL bcm2712_read_pair(APTR DeviceTreeBase, APTR key, const char *name, u32 *first, u32 *second)
+{
+	APTR property = DT_FindProperty(key, (CONST_STRPTR)name);
+	if (property == NULL || DT_GetPropLen(property) != 2 * sizeof(__be32))
+		return FALSE;
+
+	const __be32 *cells = DT_GetPropValue(property);
+	*first = be32(cells[0]);
+	*second = be32(cells[1]);
+	return TRUE;
 }
 
 /**
- * bcm2712_find_ram() - Find the RAM in the inbound window; see brcm_find_ram_fn.
- * @DeviceTreeBase: devicetree.resource.
- * @node: The bridge's node.
- * @window_size: The size of the inbound window, which starts at CPU address 0.
- * @ram: Receives the 68k addresses of the RAM, and the offset to its CPU addresses.
+ * bcm2712_describe_port_legacy() - Check that the bridge is for drivers, and take its outbound window.
+ * @pcie: The bridge, with its registers set.
+ * @DeviceTreeBase: devicetree.resource, whose tree has no "guest-ranges".
  *
- * Return: TRUE; FALSE if no range has the RAM at CPU addresses that begin in the window.
+ * Return: 0; -ENODEV if Emu68 does not say that this bridge is for drivers.
  */
-static BOOL bcm2712_find_ram(APTR DeviceTreeBase, APTR node, u64 window_size, struct dt_dma_window *ram)
+static s32 bcm2712_describe_port_legacy(struct brcm_pcie *pcie, APTR DeviceTreeBase)
 {
-	APTR memory = DT_OpenKey((CONST_STRPTR) "/memory");
-	const u32 address = (u32)bcm2712_registers(DeviceTreeBase, memory);
-	DT_CloseKey(memory);
+	APTR port = DT_OpenKey((CONST_STRPTR)BCM2712_LEGACY_PORT);
+	if (port == NULL)
+		return -ENODEV;
 
-	struct DTDMARange range;
-	for (u32 index = 0; address != 0 && DT_GetDMARange(node, index, &range) == DTERR_OK; index++)
-	{
-		const u64 offset = DTDMA_OFFSET(&range);
+	u32 block, block_size, window, window_size, cpu_high, cpu_low, bus_high, bus_low;
+	const BOOL complete = bcm2712_read_pair(DeviceTreeBase, port, "reg", &block, &block_size) &&
+						  bcm2712_read_pair(DeviceTreeBase, port, "bar-virt", &window, &window_size) &&
+						  bcm2712_read_pair(DeviceTreeBase, port, "bar-phys", &cpu_high, &cpu_low) &&
+						  bcm2712_read_pair(DeviceTreeBase, port, "bar-bus", &bus_high, &bus_low);
+	DT_CloseKey(port);
 
-		if (address >= range.start && address < range.end && range.start + offset < window_size)
-		{
-			*ram = (struct dt_dma_window){.start = range.start, .end = range.end, .offset = offset};
-			return TRUE;
-		}
-	}
-	return FALSE;
-}
+	if (!complete || block != (u32)pcie->reg_base || window == 0 || window_size == 0)
+		return -ENODEV;
 
-/**
- * bcm2712_outbound() - Find an outbound window's 68k address; see brcm_translate_fn.
- * @DeviceTreeBase: devicetree.resource.
- * @node: The bridge's node.
- * @range: The window's record of "ranges".
- *
- * Return: the 68k address; NULL when the 68k does not reach all of the window.
- */
-static u8 *bcm2712_outbound(APTR DeviceTreeBase, APTR node, const struct dt_pci_range *range)
-{
-	APTR address = NULL;
-
-	if (u64_hi32(range->size) != 0 ||
-		DT_GetBusAddress(node, u64_hi32(range->bus), u64_lo32(range->bus), u64_lo32(range->size), &address) != DTERR_OK)
-		return NULL;
-	return address;
+	struct PCIWindow *outbound = &pcie->outbound[0];
+	brcm_window_set(outbound, (u64)bus_high << 32 | bus_low, (u64)cpu_high << 32 | cpu_low, window_size);
+	outbound->pw_Flags = 0;
+	outbound->pw_Virtual = (APTR)window;
+	pcie->hb.hb_OutboundCount = 1;
+	return 0;
 }
 
 /**
@@ -113,24 +120,29 @@ static u8 *bcm2712_outbound(APTR DeviceTreeBase, APTR node, const struct dt_pci_
  * @pcie: The bridge.
  * @DeviceTreeBase: devicetree.resource.
  * @node: The bridge's node.
+ * @guest: Whether the tree has "guest-ranges".
  *
- * Return: 0, or -EINVAL without a window in each direction.
+ * Return: 0; -ENODEV if the bridge is not for drivers; -EINVAL without a window in each direction.
  */
-static s32 bcm2712_describe_windows(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node)
+static s32 bcm2712_describe_windows(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node, BOOL guest)
 {
 	struct dt_pci_ranges it;
 	struct dt_pci_range dma; /* the first record: the RAM */
-	s32 ret = -EINVAL;
+	s32 ret = guest ? brcm_pcie_describe_outbound(pcie, DeviceTreeBase, node, brcm_pcie_translate)
+					: bcm2712_describe_port_legacy(pcie, DeviceTreeBase);
+	if (ret < 0)
+		return ret;
 
+	ret = -EINVAL;
 	if (dt_pci_ranges_open(DeviceTreeBase, node, "dma-ranges", &it) && dt_pci_ranges_next(&it, &dma))
-		ret = brcm_pcie_set_inbound(pcie, DeviceTreeBase, node, &dma, bcm2712_find_ram);
+		ret = guest ? brcm_pcie_set_inbound(pcie, DeviceTreeBase, node, &dma) : brcm_pcie_set_inbound_legacy(pcie, &dma);
 	if (ret < 0)
 	{
 		Kprintf("[pcie] %s: dma-ranges gives no usable window\n", pcie->hb.hb_Name);
 		return ret;
 	}
 	brcm_pcie_describe_message_window(pcie, DeviceTreeBase, node);
-	return brcm_pcie_describe_outbound(pcie, DeviceTreeBase, node, bcm2712_outbound);
+	return 0;
 }
 
 /* ---- device tree: resets, and the slot's power ---- */
@@ -153,19 +165,19 @@ static void bcm2712_describe_resets(struct brcm_pcie *pcie, APTR DeviceTreeBase,
 
 	const char *name = DT_GetPropValue(names);
 	const char *names_end = name + DT_GetPropLen(names);
-	struct DTReference reset;
+	struct dt_reference reset;
 
 	for (u32 index = 0; name < names_end; index++, name += strlen(name) + 1)
 	{
-		if (DT_GetReference(node, (CONST_STRPTR) "resets", (CONST_STRPTR) "#reset-cells", index, &reset) != DTERR_OK)
+		if (!CDT_GetReference(DeviceTreeBase, node, "resets", "#reset-cells", index, &reset))
 			continue;
 
 		if (strcmp(name, "rescal") == 0)
-			pcie->soc.rescal = bcm2712_registers(DeviceTreeBase, reset.key);
+			pcie->soc.rescal = CDT_GetRegAddress(DeviceTreeBase, reset.key, 0);
 		else if (strcmp(name, "bridge") == 0 && reset.cells == 1)
 		{
-			const u32 line = reset.args[0];
-			u8 *banks = bcm2712_registers(DeviceTreeBase, reset.key);
+			const u32 line = be32(reset.args[0]);
+			u8 *banks = CDT_GetRegAddress(DeviceTreeBase, reset.key, 0);
 			if (banks != NULL)
 			{
 				pcie->soc.bridge_reset = banks + SW_INIT_BANK(line) * SW_INIT_BANK_SIZE;
@@ -189,24 +201,22 @@ static void bcm2712_describe_resets(struct brcm_pcie *pcie, APTR DeviceTreeBase,
 static u8 *bcm2712_find_slot_power(APTR DeviceTreeBase)
 {
 	APTR root = DT_OpenKey((CONST_STRPTR) "/");
-	const BOOL known_board = DT_IsCompatible(root, (CONST_STRPTR)PI5_BOARD_COMPATIBLE) ||
-							 DT_IsCompatible(root, (CONST_STRPTR)CM5_BOARD_COMPATIBLE);
+	const BOOL known_board = CDT_IsCompatible(DeviceTreeBase, root, (CONST_STRPTR)PI5_BOARD_COMPATIBLE) ||
+							 CDT_IsCompatible(DeviceTreeBase, root, (CONST_STRPTR)CM5_BOARD_COMPATIBLE);
 	DT_CloseKey(root);
 
-	APTR gpio = known_board ? DT_FindKeyByCompatible(NULL, (CONST_STRPTR)RP1_GPIO_COMPATIBLE) : NULL;
-	if (gpio == NULL || !DT_IsPinFree(gpio, PI5_SLOT_PWR_EN_GPIO))
+	APTR gpio = known_board ? CDT_FindKeyByCompatible(DeviceTreeBase, NULL, (CONST_STRPTR)RP1_GPIO_COMPATIBLE, DT_STATUS_OKAY)
+							: NULL;
+	if (gpio == NULL || !CDT_IsPinFree(DeviceTreeBase, gpio, PI5_SLOT_PWR_EN_GPIO))
 		return NULL;
 
-	APTR io = NULL;
-	APTR rio = NULL;
-	ULONG io_size = 0;
-	ULONG rio_size = 0;
-	if (DT_GetRegAddress(gpio, RP1_GPIO_REG_IO_BANK, &io, &io_size) != DTERR_OK || io_size < 2 * RP1_GPIO_BANK_SIZE ||
-		DT_GetRegAddress(gpio, RP1_GPIO_REG_SYS_RIO, &rio, &rio_size) != DTERR_OK || rio_size < 2 * RP1_GPIO_BANK_SIZE)
+	u8 *io = CDT_GetRegAddress(DeviceTreeBase, gpio, RP1_GPIO_REG_IO_BANK);
+	u8 *rio = CDT_GetRegAddress(DeviceTreeBase, gpio, RP1_GPIO_REG_SYS_RIO);
+	if (io == NULL || rio == NULL)
 		return NULL;
 
-	u8 *io_bank1 = (u8 *)io + RP1_GPIO_BANK_SIZE;
-	u8 *rio_bank1 = (u8 *)rio + RP1_GPIO_BANK_SIZE;
+	u8 *io_bank1 = io + RP1_GPIO_BANK_SIZE;
+	u8 *rio_bank1 = rio + RP1_GPIO_BANK_SIZE;
 	const u32 funcsel = mmio_read32((void *)(io_bank1 + RP1_IO_CTRL(PI5_SLOT_PWR_EN_PIN))) & RP1_IO_CTRL_FUNCSEL_MASK;
 	if (funcsel != RP1_IO_CTRL_FUNCSEL_SYS_RIO || !(mmio_read32((void *)(rio_bank1 + RP1_RIO_OE)) & PI5_SLOT_PWR_EN) ||
 		!(mmio_read32((void *)(rio_bank1 + RP1_RIO_OUT)) & PI5_SLOT_PWR_EN))
@@ -216,7 +226,6 @@ static u8 *bcm2712_find_slot_power(APTR DeviceTreeBase)
 
 /* ---- device tree: the bridge ---- */
 
-#define DEVICETREE_CALLS_VERSION 2 /* devicetree.resource has the calls used here from this version on */
 #define PCIE_GEN_MAX 3 /* fastest generation the port can do */
 
 /**
@@ -225,35 +234,32 @@ static u8 *bcm2712_find_slot_power(APTR DeviceTreeBase)
  * @DeviceTreeBase: devicetree.resource.
  * @node: The bridge's node.
  *
- * Return: 0; -ENODEV on an Emu68 whose tree has no 68k addresses for the port; -EINVAL when the node lacks
- * something the bridge needs.
+ * Return: 0; -ENODEV for a bridge that Emu68 does not leave to drivers, or whose registers the 68k does not
+ * reach; -EINVAL when the node lacks something the bridge needs.
  */
 static s32 bcm2712_describe(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node)
 {
 	pcie->hb.hb_Name = (CONST_STRPTR) "bcm2712-pcie1";
 
-	if (((const struct Library *)DeviceTreeBase)->lib_Version < DEVICETREE_CALLS_VERSION)
-	{
-		Kprintf("[pcie] %s: this Emu68 is too old: devicetree.resource is version %ld, not %ld\n", pcie->hb.hb_Name,
-				(LONG)((const struct Library *)DeviceTreeBase)->lib_Version, (LONG)DEVICETREE_CALLS_VERSION);
-		return -ENODEV;
-	}
-
-	pcie->reg_base = bcm2712_registers(DeviceTreeBase, node);
+	pcie->reg_base = CDT_GetRegAddress(DeviceTreeBase, node, 0);
 	if (pcie->reg_base == NULL)
 	{
 		Kprintf("[pcie] %s: the tree gives no 68k address for the port's registers\n", pcie->hb.hb_Name);
 		return -ENODEV;
 	}
 
-	s32 ret = bcm2712_describe_windows(pcie, DeviceTreeBase, node);
+	s32 ret = bcm2712_describe_windows(pcie, DeviceTreeBase, node, CDT_HasGuestRanges(DeviceTreeBase));
 	if (ret < 0)
+	{
+		if (ret == -ENODEV)
+			Kprintf("[pcie] %s: %s is not for drivers on this Emu68\n", pcie->hb.hb_Name, DT_GetKeyName(node));
 		return ret;
+	}
 
-	pcie->gen = DT_GetPropULONG(node, (CONST_STRPTR) "max-link-speed", 0);
+	pcie->gen = CDT_GetPropULONG(DeviceTreeBase, node, "max-link-speed", 0);
 	if (pcie->gen > PCIE_GEN_MAX)
 		pcie->gen = 0;
-	pcie->soc.num_lanes = DT_GetPropULONG(node, (CONST_STRPTR) "num-lanes", 0);
+	pcie->soc.num_lanes = CDT_GetPropULONG(DeviceTreeBase, node, "num-lanes", 0);
 	pcie->soc.slot_power = bcm2712_find_slot_power(DeviceTreeBase);
 
 	APTR qos = DT_FindProperty(node, (CONST_STRPTR) "brcm,fifo-qos-map");

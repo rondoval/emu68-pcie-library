@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * pi5-v26-no-port.dts - no board: the Pi 5 with Emu68 26.0, without the node that says which PCIe port is for
+ * drivers.
+ */
+/include/ "pi5-v26.dts"
+
+/ {
+	emu68 {
+		/delete-node/ bcm2712-pcie1;
+	};
+};

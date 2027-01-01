@@ -29,7 +29,8 @@ bridge*, is driven by a separate module per SoC:
 A module switches the port on, trains the link, and tells the library which address windows and
 interrupts the bridge has. The library picks the module from the name the Pi's device tree gives
 the bridge (`brcm,bcm2711-pcie` is `bcm2711-pcie.hostbridge`), so nothing is configured. On the
-Pi 5 Emu68 keeps the port the RP1 chip hangs on, and says so in the device tree.
+Pi 5 Emu68 keeps the port the RP1 chip hangs on, and the module leaves that one alone. A Pi 5
+needs Emu68 26.0 or later.
 
 All of these are AmigaOS libraries opened by name, shared by every driver that opens them, and
 ROM-able (no writable `.data`/`.bss`): they work from `LIBS:` or built into a Kickstart.

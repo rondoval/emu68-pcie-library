@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """What the host bridge modules read from the device tree. LogicBridge: the BCM2711's windows on the CM4's tree as
 it is today and with "guest-ranges", on trees nobody has, and the interrupts of both chips. LogicBridge2712: the
-Pi 5's port, on the tree with "guest-ranges" alone, as its module takes no other. The rules are those of the
+Pi 5's port, on the tree with "guest-ranges" and on that of Emu68 26.0, which has none. The rules are those of the
 device tree contract (emu68-driver-stack/docs/devicetree-contract.md, 5.2)."""
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ pytestmark = pytest.mark.logic
 
 CM4 = "/scb/pcie@7d500000"
 PI5 = "/axi/pcie@1000110000"
+PI5_RP1 = "/axi/pcie@1000120000"                                     # the RP1's bridge: the PiStorm's bus depends on it
 
 GIB = 1 << 30
 PCI, HOST, SIZE = 0xC0000000, 0x6_00000000, 0x04000000              # the CM4's outbound window
@@ -54,6 +55,7 @@ def test_the_cm4_s_bridge_is_set_up_alike_on_both_forms_of_the_tree(bridge, tree
     ("cm4", CM4, 180, [175, 176, 177, 178]),
     ("cm4-guest", CM4, 180, [175, 176, 177, 178]),
     ("pi5", PI5, 256, [251, 252, 253, 254]),
+    ("pi5-v26", PI5, 256, [251, 252, 253, 254]),
     ("pi5-guest", PI5, 256, [251, 252, 253, 254]),
 ])
 def test_both_chips_interrupts_are_found(logic_program, blobs, tree, node, msi, intx):
@@ -71,10 +73,10 @@ SLOT_ON = {CTRL: 5, DRIVES: 1, HIGH: 1}
 @pytest.fixture
 def bridge2712(logic_program, blobs):
     """What the BCM2712's module finds on a node of a tree: describe, and its own details."""
-    def run(tree: str, registers: dict[int, int] | None = None, version: int = 2) -> tuple[dict[str, str], dict[str, str]]:
+    def run(tree: str, registers: dict[int, int] | None = None, version: int = 2, node: str = PI5) -> tuple[dict[str, str], dict[str, str]]:
         made = [f"register={address:#x},{value:#x}" for address, value in (registers or {}).items()]
         *_, found, details = logic_program("LogicBridge2712").run(
-            f"version={version}", f"tree=TREES:{tree}.dtb", *made, f"describe={PI5}", "details",
+            f"version={version}", f"tree=TREES:{tree}.dtb", *made, f"describe={node}", "details",
             volumes={"TREES": blobs}).steps()
         return found, details
     return run
@@ -90,6 +92,30 @@ def test_the_pi5_s_port_is_described_from_the_tree(bridge2712):
     assert window(step, "inbound.0") == (RAM, RAM, RAM, 0x77000000) and "inbound.1" not in step
     assert [int(details[name]) for name in ("rescal", "bank", "bit")] == [0xF6119500, 0xF7504318 + 0x18, 1 << 11]
     assert [int(details[name]) for name in ("slot_power", "lanes", "generation")] == [0xF30E4000, 1, 2]
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_the_pi5_s_port_is_found_on_emu68_26_0_too(bridge2712, version):
+    """Without "guest-ranges" the outbound window is the one Emu68 states for the port, and the inbound window is the
+    first 2 GiB at their own addresses, where the firmware has the RAM at 0x10_00000000."""
+    step, details = bridge2712("pi5-v26", SLOT_ON, version)
+    assert step["found"] == "yes"
+    assert int(step["registers"], 16) == 0xF6110000
+    assert window(step, "outbound.0") == (0xC0000000, 0x1B_00000000, 0x80000000, 0x30000000) and "outbound.1" not in step
+    assert window(step, "programmed") == window(step, "inbound.0") == (0, 0, 0, 2 * GIB) and "inbound.1" not in step
+    assert [int(details[name]) for name in ("rescal", "bank", "bit")] == [0xF6119500, 0xF7504318 + 0x18, 1 << 11]
+    assert [int(details[name]) for name in ("slot_power", "lanes", "generation")] == [0xF30E4000, 1, 2]
+
+
+@pytest.mark.parametrize("tree, node", [
+    ("pi5-v26", PI5_RP1),               # free by its status, and it has registers and windows
+    ("pi5", PI5_RP1),                   # the same on a beta
+    ("pi5-v26-no-port", PI5_RP1), ("pi5-v26-no-port", PI5),         # nothing says which one is for drivers
+    ("pi5-v26-port-incomplete", PI5),
+])
+def test_without_the_flag_only_the_port_that_emu68_names_is_taken(bridge2712, tree, node):
+    """Taking the RP1's bridge would stop the PiStorm's bus."""
+    assert bridge2712(tree, SLOT_ON, 1, node)[0]["found"] == "no"
 
 
 def test_the_cm5_s_slot_power_is_found_too(bridge2712):
@@ -145,13 +171,9 @@ def test_the_pi5_s_window_with_the_ram_elsewhere_on_the_bus(bridge2712):
     assert window(step, "inbound.0") == (RAM + GIB, RAM + GIB, RAM, 2 * GIB - (RAM + GIB))
 
 
-@pytest.mark.parametrize("tree, version", [
-    ("pi5", 2),                 # no 68k addresses in the tree
-    ("pi5-guest", 1),           # a resource without the calls
-    ("pi5-no-outbound", 2), ("pi5-window-host-address", 2), ("pi5-no-dma", 2),
-])
-def test_an_emu68_or_a_tree_the_pi5_s_bridge_cannot_use_is_refused(bridge2712, tree, version):
-    assert bridge2712(tree, version=version)[0]["found"] == "no"
+@pytest.mark.parametrize("tree", ["pi5-no-outbound", "pi5-window-host-address", "pi5-no-dma"])
+def test_a_tree_the_pi5_s_bridge_cannot_use_is_refused(bridge2712, tree):
+    assert bridge2712(tree)[0]["found"] == "no"
 
 
 def test_without_the_flag_the_window_stops_at_2_gib(bridge):
@@ -202,7 +224,8 @@ def lines(logic_program, blobs):
     return run
 
 
-BRIDGES = [("LogicBridge", "cm4-guest", CM4, 180, 175), ("LogicBridge2712", "pi5-guest", PI5, 256, 251)]
+BRIDGES = [("LogicBridge", "cm4-guest", CM4, 180, 175), ("LogicBridge2712", "pi5-guest", PI5, 256, 251),
+           ("LogicBridge2712", "pi5-v26", PI5, 256, 251)]
 
 
 @pytest.mark.parametrize("program, tree, node, msi, inta", BRIDGES)

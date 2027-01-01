@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Broadcom STB PCIe host bridge: the windows, from a device tree with
- * "guest-ranges".
+ * Broadcom STB PCIe host bridge: the windows, from the device tree.
  *
  * The bridge's node lists the outbound windows in "ranges" and the inbound ones
  * in "dma-ranges".  The first inbound window is for the RAM.  There can be a
@@ -9,7 +8,9 @@
  *
  * In a tree with "guest-ranges" these properties are what Emu68 wants the
  * bridge to be programmed with, and the "ranges" of the buses above the bridge
- * translate to 68k addresses.
+ * translate to 68k addresses.  Without it they are the firmware's.  Then
+ * brcm_pcie_set_inbound_legacy() sets the inbound window, and each module has its
+ * own way to find the outbound one.
  */
 
 #ifdef __INTELLISENSE__
@@ -59,9 +60,37 @@ static BOOL brcm_inbound_is_possible(const struct dt_pci_range *dma)
 		   (BRCM_MSI_TARGET_ADDR_LT_4GB < dma->bus || BRCM_MSI_TARGET_ADDR_LT_4GB - dma->bus >= dma->size);
 }
 
+/**
+ * brcm_find_ram() - Find the RAM in the inbound window, as the bus above the bridge has it.
+ * @DeviceTreeBase: devicetree.resource.
+ * @node: The bridge's node.
+ * @window_size: The size of the inbound window, which starts at CPU address 0.
+ * @ram: Receives the 68k addresses of the RAM, and the offset to its CPU addresses.
+ *
+ * The bus can have several ranges of 68k addresses, and more than one with the
+ * first byte of /memory: the RAM's is the one that begins in the window.  So
+ * CDT_FindDMARange(), which returns the first match, does not do here.
+ *
+ * Return: TRUE; FALSE if no range has the RAM at CPU addresses that begin in the window.
+ */
+static BOOL brcm_find_ram(APTR DeviceTreeBase, APTR node, u64 window_size, struct dt_dma_window *ram)
+{
+	APTR memory = DT_OpenKey((CONST_STRPTR) "/memory");
+	const u32 address = (u32)CDT_GetRegAddress(DeviceTreeBase, memory, 0);
+	DT_CloseKey(memory);
+
+	if (address == 0)
+		return FALSE;
+	for (u32 index = 0; CDT_GetDMARange(DeviceTreeBase, node, index, ram); index++)
+	{
+		if (address >= ram->start && address < ram->end && ram->start + ram->offset < window_size)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* Described in brcmstb.h */
-s32 brcm_pcie_set_inbound(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node, const struct dt_pci_range *dma,
-						  brcm_find_ram_fn find_ram)
+s32 brcm_pcie_set_inbound(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node, const struct dt_pci_range *dma)
 {
 	if (!brcm_inbound_is_possible(dma))
 	{
@@ -72,7 +101,7 @@ s32 brcm_pcie_set_inbound(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node
 	}
 
 	struct dt_dma_window ram;
-	if (!find_ram(DeviceTreeBase, node, dma->size, &ram))
+	if (!brcm_find_ram(DeviceTreeBase, node, dma->size, &ram))
 		return -EINVAL;
 
 	/* Cut the block to the bridge's window.  The window starts at CPU address 0 (brcm_inbound_is_possible()),
@@ -89,6 +118,24 @@ s32 brcm_pcie_set_inbound(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR node
 	brcm_window_set(&pcie->reach, dma->bus + start, start, size);
 	pcie->reach.pw_Virtual = (APTR)ram.start;
 	pcie->hb.hb_Inbound = &pcie->reach;
+	return 0;
+}
+
+/* The end of the inbound window without "guest-ranges" */
+#define BRCM_LEGACY_INBOUND_END 0x80000000ULL /* CPU address the window stops at */
+
+/* Described in brcmstb.h */
+s32 brcm_pcie_set_inbound_legacy(struct brcm_pcie *pcie, const struct dt_pci_range *dma)
+{
+	if (dma->size == 0 || dma->cpu >= BRCM_LEGACY_INBOUND_END)
+		return -EINVAL;
+
+	u64 size = dma->size;
+	if (size > BRCM_LEGACY_INBOUND_END - dma->cpu)
+		size = BRCM_LEGACY_INBOUND_END - dma->cpu;
+
+	brcm_window_set(&pcie->inbound, dma->cpu, dma->cpu, size);
+	pcie->inbound.pw_Virtual = (APTR)(ULONG)dma->cpu;
 	return 0;
 }
 
@@ -162,6 +209,12 @@ void brcm_pcie_describe_message_window(struct brcm_pcie *pcie, APTR DeviceTreeBa
 	brcm_window_set(&pcie->message, window.bus, window.cpu, window.size);
 	pcie->hb.hb_MsgBlock = block.key;
 	pcie->hb.hb_MsgWindow = &pcie->message;
+}
+
+/* Described in brcmstb.h */
+u8 *brcm_pcie_translate(APTR DeviceTreeBase, APTR node, const struct dt_pci_range *range)
+{
+	return CDT_GetBusAddress(DeviceTreeBase, node, range->bus, range->size);
 }
 
 /* Described in brcmstb.h */

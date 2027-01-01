@@ -41,76 +41,10 @@
  *   with "guest-ranges" (CDT_HasGuestRanges())  they are what Emu68 wants the
  *       bridge to do, and the buses above the bridge lead to 68k addresses:
  *       brcmstb_windows.c, shared with the BCM2712
- *   without it  they are the firmware's, and the two *_legacy() functions fill
- *       in what is missing.  They go when no supported Emu68 lacks the flag.
+ *   without it  they are the firmware's, and brcm_pcie_set_inbound_legacy() and
+ *       bcm2711_outbound_legacy() fill in what is missing.  They go when no
+ *       supported Emu68 lacks the flag.
  */
-
-/* The end of the inbound window without "guest-ranges" */
-#define BCM2711_DMA_WIN_END 0x80000000ULL /* CPU address the window stops at */
-
-/**
- * bcm2711_inbound_legacy() - Choose the inbound window where the tree states the firmware's.
- * @pcie: The bridge; its inbound window is set.
- * @dma: The first record of "dma-ranges".
- *
- * "dma-ranges" says two things: which CPU memory a device may reach, and at
- * which PCI address the firmware would have it appear.  Only the first is
- * taken from it.
- *
- * Where the window sits in PCI space is the host's choice - RC_BAR2 takes a
- * base address, and the memory behind it starts at CPU address 0 either way.
- * CM4 firmware chooses a base above 4 GiB (0x4_0000_0000), which would make
- * every DMA address a 64-bit "CPU address + 16 GiB".  Drivers from before
- * PRM_DMAOffset hand a device the 68k address unchanged, so the window is
- * placed at base 0 instead: same memory, bus address == CPU address, which on
- * these Emu68 builds is the 68k address.
- *
- * The window also stops at 2 GiB.  Emu68 gives the 68k side no RAM beyond
- * that, and it keeps the window below the outbound window and the MSI
- * target, which share the 32-bit PCI space with it.
- *
- * Return: 0, or -EINVAL when the record leaves no window.
- */
-static s32 bcm2711_inbound_legacy(struct brcm_pcie *pcie, const struct dt_pci_range *dma)
-{
-	if (dma->size == 0 || dma->cpu >= BCM2711_DMA_WIN_END)
-		return -EINVAL;
-
-	u64 size = dma->size;
-	if (size > BCM2711_DMA_WIN_END - dma->cpu)
-		size = BCM2711_DMA_WIN_END - dma->cpu;
-
-	brcm_window_set(&pcie->inbound, dma->cpu, dma->cpu, size);
-	pcie->inbound.pw_Virtual = (APTR)(ULONG)dma->cpu;
-	return 0;
-}
-
-/**
- * bcm2711_find_ram() - Find the RAM in the inbound window, as the bus above the bridge has it.
- * @DeviceTreeBase: devicetree.resource.
- * @node: The bridge's node.
- * @window_size: The size of the inbound window, which starts at CPU address 0.
- * @ram: Receives the 68k addresses of the RAM, and the offset to its CPU addresses.
- *
- * The bus can have several ranges of 68k addresses. The one with the first byte of /memory is the RAM.
- *
- * Return: TRUE; FALSE if no range has the RAM at CPU addresses that begin in the window.
- */
-static BOOL bcm2711_find_ram(APTR DeviceTreeBase, APTR node, u64 window_size, struct dt_dma_window *ram)
-{
-	APTR memory = DT_OpenKey((CONST_STRPTR) "/memory");
-	const u32 address = (u32)CDT_GetRegAddress(DeviceTreeBase, memory, 0);
-	DT_CloseKey(memory);
-
-	if (address == 0)
-		return FALSE;
-	for (u32 index = 0; CDT_GetDMARange(DeviceTreeBase, node, index, ram); index++)
-	{
-		if (address >= ram->start && address < ram->end && ram->start + ram->offset < window_size)
-			return TRUE;
-	}
-	return FALSE;
-}
 
 /**
  * bcm2711_describe_inbound() - Read the inbound (DMA) window.
@@ -128,8 +62,7 @@ static s32 bcm2711_describe_inbound(struct brcm_pcie *pcie, APTR DeviceTreeBase,
 	s32 ret = -EINVAL;
 
 	if (dt_pci_ranges_open(DeviceTreeBase, node, "dma-ranges", &it) && dt_pci_ranges_next(&it, &dma))
-		ret = guest ? brcm_pcie_set_inbound(pcie, DeviceTreeBase, node, &dma, bcm2711_find_ram)
-					: bcm2711_inbound_legacy(pcie, &dma);
+		ret = guest ? brcm_pcie_set_inbound(pcie, DeviceTreeBase, node, &dma) : brcm_pcie_set_inbound_legacy(pcie, &dma);
 	if (ret < 0)
 		Kprintf("[pcie] %s: dma-ranges gives no usable window\n", pcie->hb.hb_Name);
 	return ret;
@@ -167,19 +100,6 @@ static u8 *bcm2711_outbound_legacy(APTR DeviceTreeBase, APTR node, const struct 
 }
 
 /**
- * bcm2711_outbound_guest() - Find an outbound window's 68k address with "guest-ranges".
- * @DeviceTreeBase: devicetree.resource.
- * @node: The bridge's node.
- * @range: The window's record of "ranges".
- *
- * Return: the 68k address; NULL when the 68k does not reach all of the window.
- */
-static u8 *bcm2711_outbound_guest(APTR DeviceTreeBase, APTR node, const struct dt_pci_range *range)
-{
-	return CDT_GetBusAddress(DeviceTreeBase, node, range->bus, range->size);
-}
-
-/**
  * bcm2711_describe() - Read the bridge's node; see struct brcm_pcie_cfg.
  * @pcie: The bridge.
  * @DeviceTreeBase: devicetree.resource.
@@ -204,7 +124,7 @@ static s32 bcm2711_describe(struct brcm_pcie *pcie, APTR DeviceTreeBase, APTR no
 	const BOOL guest = CDT_HasGuestRanges(DeviceTreeBase);
 	s32 ret = bcm2711_describe_inbound(pcie, DeviceTreeBase, node, guest);
 	if (ret == 0)
-		ret = brcm_pcie_describe_outbound(pcie, DeviceTreeBase, node, guest ? bcm2711_outbound_guest : bcm2711_outbound_legacy);
+		ret = brcm_pcie_describe_outbound(pcie, DeviceTreeBase, node, guest ? brcm_pcie_translate : bcm2711_outbound_legacy);
 	return ret;
 }
 

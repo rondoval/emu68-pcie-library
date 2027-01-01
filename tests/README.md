@@ -18,12 +18,12 @@ from the stack's install tree, so build this component first, from the root of t
 | Part | What it covers |
 |---|---|
 | `logic/bridge.c`, `test_bridge.py` | `LogicBridge`: the windows the BCM2711 module reads from its node, and the interrupts of both bridges |
-| `logic/bridge2712.c`, `test_bridge.py` | `LogicBridge2712`: what the BCM2712 module reads from its node (registers, resets, windows, the interrupt controller that can receive its messages and the window to it, the slot's power switch), and which machines it refuses |
+| `logic/bridge2712.c`, `test_bridge.py` | `LogicBridge2712`: what the BCM2712 module reads from its node (registers, resets, windows, the interrupt controller that can receive its messages and the window to it, the slot's power switch), on both forms of the tree, and which bridges it refuses: the RP1's above all |
 | `logic/describe.c`, `describe.h` | The steps both programs share: what a module describes, as text |
 | `logic/lines.c`, `lines.h` | More steps of both: the interrupt lines of a node, and their use with a model of `interrupt.library`, of `gic400.library` alone, and with neither |
 | `logic/core.c`, `test_core.py` | `LogicCore`: which nodes are offered to a module, the regions made of a bridge's windows, `PRM_DMAOffset`, `PRM_DMAWindow` and `PRM_PCIToHostOffset`, the RAM the library's own DMA pool keeps, address translation; what is kept of a bus the firmware has set up, and what is written to it; which BAR sizes are taken from the tree; what receives a bridge's messages (the bridge's slots, or the controller the module reports, with a model of `interrupt.library`), each case that falls back to the bridge, and the calls made for a server, a mask and a free |
 | `hardware/firmware2712.c` | A module for a Pi 5, see below |
-| `trees/` | Trees nobody has: each is emu68-common's `cm4-guest`, `cm4` or `pi5-guest` with one thing changed, as its first comment says; `pc-devices` is a PC with the PCI devices in the tree |
+| `trees/` | Trees nobody has: each is emu68-common's `cm4-guest`, `cm4`, `pi5-guest` or `pi5-v26` with one thing changed, as its first comment says; `pc-devices` is a PC with the PCI devices in the tree |
 | `gates/` | Kernel-doc and complexity of the two programs; no peripheral address written into the component's source |
 
 **The trees** `cm4` and `pi5` are dumps of real machines, in the form today's Emu68 gives them. `cm4-guest`

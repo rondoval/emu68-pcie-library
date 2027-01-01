@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 OWN = Path(__file__).resolve().parents[1] / "trees"
-BOARDS = ("cm4", "cm4-guest", "pi5", "pi5-guest")
+BOARDS = ("cm4", "cm4-guest", "pi5", "pi5-v26", "pi5-guest")
 
 
 @pytest.fixture(scope="session")
