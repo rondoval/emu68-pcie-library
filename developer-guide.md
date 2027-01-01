@@ -1,7 +1,7 @@
 # pcie.library — Driver Developer Guide
 
 This guide covers using `pcie.library` to write an AmigaOS driver for a PCIe device on a
-Raspberry Pi under Emu68: a Pi 4, Pi 400 or Compute Module 4 (CM4), or the external PCIe
+Raspberry Pi under Emu68: a Pi 4 or Compute Module 4 (CM4), or the external PCIe
 connector of a Pi 5.  It is aimed at driver authors rather than end users.  The Raspberry Pi 4
 has a VIA VL805 USB 3.0 controller hardwired to the PCIe bus.  The CM4 and the Pi 5 expose the
 bus on a connector; common uses include NVMe storage (as on PiStorm32-lite) and other PCIe

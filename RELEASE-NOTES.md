@@ -4,136 +4,64 @@ Changes since v2.8, when the library was called `bcmpcie.library`.
 
 ---
 
-## Breaking changes
+## Before you upgrade
 
-- **The library is now `pcie.library`, and each kind of Pi has a module of its own beside it:**
-  `bcm2711-pcie.hostbridge` for the Pi 4, Pi 400 and CM4, `bcm2712-pcie.hostbridge` for the
-  Pi 5. All go to `LIBS:`; the library loads the module that fits the machine.
-- **`bcmpcie.library` stays, as a forwarder to `pcie.library`,** so drivers built for 2.x keep
-  working. The emu68-driver-stack Installer puts it in place of the 2.x one.
-- **Remove every 2.x `bcmpcie.library`, or replace it with the forwarder.** A 2.x one sets the
-  PCIe port up a second time the moment any old program opens it (an `lspci` from 2.x is enough),
-  and every device behind the port stops working until the next reset. If the system was booted
-  from an NVMe drive, that takes the system disk away.
-- **A custom Kickstart needs `pcie.library` and the Pi's module** (`bcm2711-pcie.hostbridge` on a
-  CM4 or Pi 4) in place of `bcmpcie.library`. The forwarder is not needed in the ROM when the
-  drivers in it are 3.0 ones. **Update the disk before the first boot with such a Kickstart:**
-  with no `bcmpcie.library` in the ROM, AmigaOS loads the one in `LIBS:` when an old program asks
-  for it, so a 2.x file left there does the damage described above. Replace `LIBS:bcmpcie.library`,
+- **You need Emu68 26.0 or later,** on every Raspberry Pi.
+- **The library is now `pcie.library`, with a module for each kind of Pi beside it** in `LIBS:`:
+  `bcm2711-pcie.hostbridge` for the Pi 4 and CM4, `bcm2712-pcie.hostbridge` for the Pi 5. The
+  emu68-driver-stack Installer puts them in place.
+- **`bcmpcie.library` stays as a forwarder,** so drivers built for 2.x keep working.
+- **No 2.x `bcmpcie.library` may stay on the system.** When an old program opens one, every PCIe
+  device stops until the next reset, a system disk on NVMe included. The Installer replaces the one
+  in `LIBS:`; look for copies elsewhere.
+- **A custom Kickstart needs `pcie.library` and the Pi's module** in place of `bcmpcie.library`.
+  **Update the disk before you boot it for the first time:** replace `LIBS:bcmpcie.library`,
   `LIBS:openpci.library` and `C:lspci` with the 3.0 files.
 
 ---
 
 ## New features
 
-- **Raspberry Pi 5: the external PCIe connector.** It needs Emu68 26.0 or
-  later. The port the Pi's own I/O chip (RP1) uses is left alone. With nothing connected the
-  library still opens and `lspci` shows the port alone.
-- **Raspberry Pi 5: each message interrupt of a device on the connector can be a line of its
-  own,** through the Pi's MIP, in place of one line shared by all of them. It needs
-  `interrupt.library` 2.1 with `LIBS:bcm2712-mip.intc` and an Emu68 whose device tree gives the
-  port a window to the MIP. Without them everything works as before. A device gets at most 8
-  messages this way. `lspci` shows which one is in use.
+- **The Raspberry Pi 5's external PCIe connector works.** An NVMe drive on it is found after every
+  power-on, whatever the bootloader's boot order says.
 
 ---
 
 ## Fixes
 
-Against the `bcmpcie.library` 2.6 that came with the Pi 5 beta of Emu68:
-
-- **An NVMe drive on the Pi 5 is found after every power-on.** The drive's transfers went to the
-  wrong place in memory unless the Pi's bootloader had left a particular setting behind, and
-  `nvme.device` then found no drive.
-- **An NVMe drive on the Pi 5 is found without NVMe in the bootloader's boot order.** Some drives
-  (a WD SN520 here) stop answering when they wait too long after power-on, which is the case by
-  the time AmigaOS starts. When the port finds nothing, the library now switches the connector's
-  power off and on and tries once more.
-- **The Pi 5's PCIe port is reset and set up from scratch** when the library starts, as Linux
-  does it, where it used to run on what the bootloader left.
-
-On all machines:
-
-- **`lspci` shows the name of the driver that uses a device** (`nvme.device`, `xhci.device`).
-  For an NVMe drive it could print random characters. This needs the 3.0 `lspci` and the drivers
-  of this release.
-- **The library starts about 0.2 s sooner on a Pi 5.**
-- **Closing the library for the last time frees all its memory.** A little was lost each time,
-  for example each time `lspci` ran with no driver loaded.
-- **A card with a memory area too large for the Pi's PCIe window no longer loses its other areas.**
-  An area of 4 GiB or more, as large graphics cards have, could take the place of the card's next one.
-- **Without `gic400.library` the bus still comes up on a Pi 4 or CM4,** with no interrupts for
-  its devices; the library used to refuse to open. `nvme.device` 1.11 works that way, slowly.
-- **Two devices behind a PCIe switch can share an interrupt pin** (INTx) on an Emu68 that carries
-  `interrupt.library`: both get their interrupt. On every other Emu68 the second one is still
-  refused with `PCIE_ERR_BUSY`. Devices that use MSI or MSI-X, as all drivers of the
-  emu68-driver-stack do, never shared a line.
-- **A driver on an interrupt pin must say truthfully whether an interrupt was its device's**
-  (developer guide, "Writing an INTx server for a shared line"). On an Emu68 with
-  `interrupt.library`, a pin whose interrupts nobody claims is switched off after 1000 of them
-  within a second.
+- **`lspci` shows the name of the driver that uses a device.** For an NVMe drive it could print
+  random characters.
+- **`lspci` shows the right size of a device's memory areas.** It printed `0xFFFFF000`
+  for 4 KB.
+- **Closing the library frees all its memory.**
+- **A card with a memory area of 4 GiB or more,** such as a large graphics card, no longer loses its
+  other areas.
 
 ---
 
 ## For developers
 
-- **Names.** Open `pcie.library` version 3 and include `proto/pcie.h`; the library base macro is
-  `PCIE_BASE_NAME`. `proto/bcmpcie.h` is gone. `<libraries/bcmpcie.h>` and
-  `<libraries/bcmpcie_errors.h>` remain and include `<libraries/pcie.h>` and
-  `<libraries/pcie_errors.h>`. LVOs and behaviour of every call are as in 2.8.
-- **`pci_bus()` returns `EmuPCIeBus`** (`<libraries/pcie.h>`) while a bus is up. It has the value
-  of `BCM2711PCIeBus`, which stays defined, so an existing test passes on a Pi 5 too. After a
-  successful `OpenLibrary("pcie.library", 3)` there is no need to test it.
-- **`find_package(Emu68PCIe 3.0)`**: a request for 2.x no longer matches.
-- **Host-bridge modules.** Support for a PCIe host bridge is a library named after the bridge's
-  device-tree `compatible` string, with the seven calls of `sfd/pcihostbridge.sfd`
-  (`<libraries/pcihostbridge.h>`). See the developer guide, §16.
-- **New tag `PRM_DMAOffset`** for `GetBoardAttrsA()` (`<libraries/pcie.h>`): what to add to a 68k
-  address of RAM to get the address a device uses for it. The answer has 64 bits. It is 0 on every
-  Pi so far. Preset the variable to 0, which a library without the tag leaves alone. See the
-  developer guide, §10.
-- **New tag `PRM_DMAWindow`:** the bounds of the RAM a device reaches. Today
-  that is all the RAM the Pi gives AmigaOS. A driver that asks keeps working if a later Emu68 makes
-  the window smaller. The library's own DMA memory calls keep to the same window.
-- **New tag `PRM_MessageController`:** the name of the hardware that receives a device's MSI and
-  MSI-X messages, for display.
-- **`struct PCIHostBridge` has two more fields,** `hb_MsgBlock` and `hb_MsgWindow`: an interrupt
-  controller outside the bridge that can receive messages, and the PCI addresses the bridge
-  forwards to it. The library refuses a module built without them, so install the library and the
-  modules together.
-- **Host-bridge modules and the library can be updated separately from now on.** The library takes a
-  module built with an older `struct PCIHostBridge` and reads 0 for the fields it lacks. It refuses
-  one that sets a flag in the new field `hb_Flags` that it does not know. See the developer guide, §16.
-- **`hb_FirstBus` is the number of the bridge's root bus,** and `HBMapConfig()` gets the bridge's own
-  bus numbers. Nothing changes for a bridge whose root bus is 0, as on every Pi.
-- **A host-bridge module can ask to keep the firmware's setup** (`PCIHBF_KEEP_SETUP`): bus numbers,
-  bridge windows and BARs stay as they are. It is for machines whose firmware sets up PCI, and no Pi
-  uses it. The device tree can state the BAR sizes of a device that must not be written to. See the
-  developer guide, §16.
-- **The library works with 64-bit PCI addresses inside.** A host-bridge module may report a window
-  above 4 GiB. BARs are still placed below, so nothing changes on a Pi. `pci_logic_to_physic_addr()`
-  returns NULL for an address above 4 GiB, in a BAR as in RAM.
-- **`PRM_PCIToHostOffset` has openpci's meaning now:** what to add to a PCI address in the memory
-  window to get its 68k address, `0x3a000000` on a CM4. It was always 0, which was wrong for that
-  use. A program that took it for the offset of DMA addresses has to use `PRM_DMAOffset`; none of
-  the emu68-driver-stack's drivers read it.
-- **A bridge whose device-tree `status` is `reserved` is skipped,** as a disabled one is, with
-  everything below it.
-- **The bridge of a Pi 4 or CM4 follows the device tree** on an Emu68 whose tree has the
-  `guest-ranges` flag. On every other Emu68 it is set up as before.
-- `openpci.library` is 45.14: it forwards to `pcie.library`. Its calls are unchanged.
+The developer guide has the details.
 
----
-
-## Build & tooling
-
-- `tests/run.sh host` runs the library's and the modules' sources on the PC, on device trees
-  (`tests/README.md`).
-- The library no longer uses `gic400.library` or `mailbox.resource`; the modules do.
-- The modules take their interrupts from `interrupt.library` where Emu68 carries it, and from
-  `gic400.library` otherwise. Building them, and the library, needs the headers of
-  emu68-interrupt-library 2.1.
-- `PCIE_MEM_WIN0_LO/HI(win)` step by 8 bytes per window, as the registers do. Only window 0 was
-  ever used, so nothing changed on hardware.
+- **Open `pcie.library` version 3 and include `proto/pcie.h`.** `proto/bcmpcie.h` is gone; the old
+  `<libraries/...>` headers include the new ones. The calls are as in 2.8. In CMake, ask for
+  `Emu68PCIe 3.0`.
+- **New tags for `GetBoardAttrsA()`:** `PRM_DMAOffset` and `PRM_DMAWindow` say which addresses a
+  device uses for RAM and how much of it it reaches (§10). `PRM_MessageController` names what
+  receives its MSI and MSI-X messages.
+- **`PRM_PCIToHostOffset` now has openpci's meaning:** what to add to a PCI address to get its 68k
+  address. It was always 0.
+- **`pci_bus()` returns `EmuPCIeBus`,** which has the value of `BCM2711PCIeBus`.
+- **A driver on an INTx pin must say truthfully whether an interrupt was its device's.** On an Emu68
+  with `interrupt.library` devices can share a pin, and a pin whose interrupts nobody claims is
+  switched off.
+- **A new PCIe bridge needs only a module of its own** (§16). One can keep the setup that a PC's
+  firmware made (`PCIHBF_KEEP_SETUP`), which has not been tested on a PC. All RAM behind a bridge
+  has one DMA offset, and there is no IOMMU support.
+- **On the Pi 5 a device's messages can each have an interrupt line of their own,** with
+  `interrupt.library` 2.1, its module `bcm2712-mip.intc` and an Emu68 whose device tree allows it.
+- `openpci.library` is 45.14 and forwards to `pcie.library`. Its calls are unchanged.
+- Building needs the headers of emu68-interrupt-library 2.1. Host tests: `tests/run.sh host`.
 
 ---
 

@@ -62,24 +62,18 @@ static void list_bars(struct pci_dev *dev)
         {TAG_DONE, 0}
     };
     GetBoardAttrsA(dev, tags);
-    ULONG sz0 = size0 ? (~size0 + 1u) : 0u;
-    if (addr0 != 0 || sz0 != 0)
-        Printf((CONST_STRPTR) "  BAR0: addr=0x%08lx size=0x%08lx\n", addr0, sz0);
-    ULONG sz1 = size1 ? (~size1 + 1u) : 0u;
-    if (addr1 != 0 || sz1 != 0)
-        Printf((CONST_STRPTR) "  BAR1: addr=0x%08lx size=0x%08lx\n", addr1, sz1);
-    ULONG sz2 = size2 ? (~size2 + 1u) : 0u;
-    if (addr2 != 0 || sz2 != 0)
-        Printf((CONST_STRPTR) "  BAR2: addr=0x%08lx size=0x%08lx\n", addr2, sz2);
-    ULONG sz3 = size3 ? (~size3 + 1u) : 0u;
-    if (addr3 != 0 || sz3 != 0)
-        Printf((CONST_STRPTR) "  BAR3: addr=0x%08lx size=0x%08lx\n", addr3, sz3);
-    ULONG sz4 = size4 ? (~size4 + 1u) : 0u;
-    if (addr4 != 0 || sz4 != 0)
-        Printf((CONST_STRPTR) "  BAR4: addr=0x%08lx size=0x%08lx\n", addr4, sz4);
-    ULONG sz5 = size5 ? (~size5 + 1u) : 0u;
-    if (addr5 != 0 || sz5 != 0)
-        Printf((CONST_STRPTR) "  BAR5: addr=0x%08lx size=0x%08lx\n", addr5, sz5);
+    if (addr0 != 0 || size0 != 0)
+        Printf((CONST_STRPTR) "  BAR0: addr=0x%08lx size=0x%08lx\n", addr0, size0);
+    if (addr1 != 0 || size1 != 0)
+        Printf((CONST_STRPTR) "  BAR1: addr=0x%08lx size=0x%08lx\n", addr1, size1);
+    if (addr2 != 0 || size2 != 0)
+        Printf((CONST_STRPTR) "  BAR2: addr=0x%08lx size=0x%08lx\n", addr2, size2);
+    if (addr3 != 0 || size3 != 0)
+        Printf((CONST_STRPTR) "  BAR3: addr=0x%08lx size=0x%08lx\n", addr3, size3);
+    if (addr4 != 0 || size4 != 0)
+        Printf((CONST_STRPTR) "  BAR4: addr=0x%08lx size=0x%08lx\n", addr4, size4);
+    if (addr5 != 0 || size5 != 0)
+        Printf((CONST_STRPTR) "  BAR5: addr=0x%08lx size=0x%08lx\n", addr5, size5);
 }
 
 static void print_device(struct pci_dev *dev)
@@ -630,24 +624,18 @@ static void print_device_machine(struct pci_dev *dev)
            (ULONG)((dev->devclass >> 8) & 0xff),
            (ULONG)(dev->devclass & 0xff),
            (ULONG)owner_name);
-    ULONG sz0 = size0 ? (~size0 + 1u) : 0u;
-    if (addr0 != 0 || sz0 != 0)
-        Printf((CONST_STRPTR) " bar0=0x%08lx,0x%08lx", addr0, sz0);
-    ULONG sz1 = size1 ? (~size1 + 1u) : 0u;
-    if (addr1 != 0 || sz1 != 0)
-        Printf((CONST_STRPTR) " bar1=0x%08lx,0x%08lx", addr1, sz1);
-    ULONG sz2 = size2 ? (~size2 + 1u) : 0u;
-    if (addr2 != 0 || sz2 != 0)
-        Printf((CONST_STRPTR) " bar2=0x%08lx,0x%08lx", addr2, sz2);
-    ULONG sz3 = size3 ? (~size3 + 1u) : 0u;
-    if (addr3 != 0 || sz3 != 0)
-        Printf((CONST_STRPTR) " bar3=0x%08lx,0x%08lx", addr3, sz3);
-    ULONG sz4 = size4 ? (~size4 + 1u) : 0u;
-    if (addr4 != 0 || sz4 != 0)
-        Printf((CONST_STRPTR) " bar4=0x%08lx,0x%08lx", addr4, sz4);
-    ULONG sz5 = size5 ? (~size5 + 1u) : 0u;
-    if (addr5 != 0 || sz5 != 0)
-        Printf((CONST_STRPTR) " bar5=0x%08lx,0x%08lx", addr5, sz5);
+    if (addr0 != 0 || size0 != 0)
+        Printf((CONST_STRPTR) " bar0=0x%08lx,0x%08lx", addr0, size0);
+    if (addr1 != 0 || size1 != 0)
+        Printf((CONST_STRPTR) " bar1=0x%08lx,0x%08lx", addr1, size1);
+    if (addr2 != 0 || size2 != 0)
+        Printf((CONST_STRPTR) " bar2=0x%08lx,0x%08lx", addr2, size2);
+    if (addr3 != 0 || size3 != 0)
+        Printf((CONST_STRPTR) " bar3=0x%08lx,0x%08lx", addr3, size3);
+    if (addr4 != 0 || size4 != 0)
+        Printf((CONST_STRPTR) " bar4=0x%08lx,0x%08lx", addr4, size4);
+    if (addr5 != 0 || size5 != 0)
+        Printf((CONST_STRPTR) " bar5=0x%08lx,0x%08lx", addr5, size5);
     Printf((CONST_STRPTR) "\n");
 }
 

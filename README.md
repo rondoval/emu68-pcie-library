@@ -6,7 +6,7 @@
 > and versioned via git tags.
 
 PCIe bus support for AmigaOS running under [Emu68](https://github.com/michalsc/Emu68) on a
-Raspberry Pi: the Pi 4, Pi 400 and Compute Module 4 (BCM2711), and the external PCIe connector of
+Raspberry Pi: the Pi 4 and Compute Module 4 (BCM2711), and the external PCIe connector of
 the Pi 5 (BCM2712).
 
 ---
@@ -23,14 +23,15 @@ bridge*, is driven by a separate module per SoC:
 
 | Module | Machines |
 |---|---|
-| `bcm2711-pcie.hostbridge` | Pi 4, Pi 400, CM4 |
+| `bcm2711-pcie.hostbridge` | Pi 4, CM4 |
 | `bcm2712-pcie.hostbridge` | Pi 5, the external PCIe connector |
 
 A module switches the port on, trains the link, and tells the library which address windows and
 interrupts the bridge has. The library picks the module from the name the Pi's device tree gives
 the bridge (`brcm,bcm2711-pcie` is `bcm2711-pcie.hostbridge`), so nothing is configured. On the
-Pi 5 Emu68 keeps the port the RP1 chip hangs on, and the module leaves that one alone. A Pi 5
-needs Emu68 26.0 or later.
+Pi 5 Emu68 keeps the port the RP1 chip hangs on, and the module leaves that one alone.
+
+Emu68 26.0 or later is needed on every Pi.
 
 All of these are AmigaOS libraries opened by name, shared by every driver that opens them, and
 ROM-able (no writable `.data`/`.bss`): they work from `LIBS:` or built into a Kickstart.
@@ -70,10 +71,9 @@ hand:
 > **Note:** do **not** install `openpci.library` on a system that has a real PCI expansion
 > board (Mediator, Prometheus, G-REX, …): that board's own library has the same name.
 
-The modules also need a library that serves interrupts. They use `interrupt.library` (version 2)
-on an Emu68 that carries it, and `gic400.library` on every other; Emu68 carries that one since
-1.1.0-beta.1. Either is already loaded when AmigaOS starts. With neither the bus still works, but
-no device gets an interrupt.
+The modules also need a library that serves interrupts. They use `interrupt.library` (version 2) on
+an Emu68 that carries it, and `gic400.library` on every other. Either is already loaded when
+AmigaOS starts. With neither the bus still works, but no device gets an interrupt.
 
 **Message interrupts (MSI, MSI-X) on a Pi 5.** The Pi 5 has a separate interrupt controller for
 the messages of the devices on the external connector, the MIP. `pcie.library` uses it if both of
@@ -134,7 +134,7 @@ Bus 0 Dev 0 Func 0: Vendor 14E4 Device 2711 Class 06:04:00
         dword0=0x0001001E dword1=0x0028081F
 
 Bus 1 Dev 0 Func 0: Vendor 1106 Device 3483 Class 0C:03:30
-  BAR0: addr=0xFA000000 size=0xFFFFF000
+  BAR0: addr=0xFA000000 size=0x00001000
   Class = 0C:03:30 (rev 01)
   Command = 0x0146, Status = 0x0010
   Capability Pointer = 0x80
@@ -166,7 +166,7 @@ Sample quiet output:
 
 ```
 0:00.0 vendor=14E4 device=2711 class=06:04:00 owner=-
-1:00.0 vendor=1106 device=3483 class=0C:03:30 owner=- bar0=0xFA000000,0xFFFFF000
+1:00.0 vendor=1106 device=3483 class=0C:03:30 owner=- bar0=0xFA000000,0x00001000
 ```
 
 Use `lspci` to verify that:
